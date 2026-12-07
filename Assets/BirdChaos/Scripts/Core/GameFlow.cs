@@ -7,7 +7,7 @@ namespace BirdChaos
     public enum FlowState { Intro, Playing, Caught, Paused, RoundSummary, Shop }
 
     /// <summary>
-    /// Игровой цикл раунда (Core loop из ОПД): Подготовка → Вылет и задание → Хаос и погоня → Эвакуация → Магазин → следующий раунд.
+    /// Игровой цикл раунда (core loop из диздока): Подготовка → Вылет и задание → Хаос и погоня → Эвакуация → Магазин → следующий раунд.
     /// Хранит таймер, задание раунда, статистику для проверки гипотезы.
     /// </summary>
     public class GameFlow : MonoBehaviour
