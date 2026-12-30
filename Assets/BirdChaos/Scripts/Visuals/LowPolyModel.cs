@@ -5,14 +5,15 @@ namespace BirdChaos
     public enum ModelKind
     {
         SeagullBody, SeagullWingRight, SeagullWingLeft, SeagullLegs,
-        HumanBody, HumanLeg, HumanArm,
+        HumanBody, HumanLeg, HumanArm, // не используются: жители теперь в PersonRig
         Drone,
         Building, Tree, Car, Bin, Bench, CafeTable, Umbrella, Lamp, Feeder,
-        Food, Cup, Statue, Poop, Splat, Slipper, Marker, Slab, Kiosk, Hydrant, Bush, Crate, Stall, RoadMarkings
+        Food, Cup, Statue, Poop, Splat, Slipper, Marker, Slab, Kiosk, Hydrant, Bush, Crate, Stall, RoadMarkings,
+        Planter, TrafficLight, StreetSign, Bike, BusStop, Festoon, Hedge, Tool
     }
 
     /// <summary>
-    /// Процедурная low-poly модель. Меш строится кодом при включении (в т.ч. в редакторе),
+    /// Модель, которая строится кодом. Меш строится кодом при включении (в т.ч. в редакторе),
     /// поэтому сцена не зависит от внешних 3D-ассетов. Хочешь заменить на FBX из Blender —
     /// просто выключи этот компонент и добавь свой MeshRenderer/дочерний объект.
     /// </summary>
@@ -27,37 +28,41 @@ namespace BirdChaos
         public int variant;
         public int seed;
 
-        [System.NonSerialized] Mesh _mesh;
+        // Одинаковые модели делят один меш: быстрее загрузка, меньше памяти, перезапуск раунда ничего не строит заново.
+        static readonly System.Collections.Generic.Dictionary<(ModelKind, Vector3, PC, PC, int, int), Mesh> Cache =
+            new System.Collections.Generic.Dictionary<(ModelKind, Vector3, PC, PC, int, int), Mesh>();
 
         void OnEnable()
         {
             Rebuild();
         }
 
-        void OnDestroy()
+        /// <summary>Сколько разных вариантов формы даёт seed (чтобы кэш не рос бесконечно).</summary>
+        static int SeedVariants(ModelKind k)
         {
-            if (_mesh != null)
+            switch (k)
             {
-                if (Application.isPlaying) Destroy(_mesh);
-                else DestroyImmediate(_mesh);
+                case ModelKind.Building: return int.MaxValue;
+                case ModelKind.Tree: return 6;
+                case ModelKind.Bush: return 8;
+                case ModelKind.Splat: return 12;
+                case ModelKind.Planter: case ModelKind.Festoon: case ModelKind.Stall: case ModelKind.Hedge: return 5;
+                default: return 1;
             }
         }
 
         public void Rebuild()
         {
-            var mf = GetComponent<MeshFilter>();
-            var mr = GetComponent<MeshRenderer>();
-            if (_mesh != null)
+            int sd = Mathf.Abs(seed) % SeedVariants(kind);
+            var key = (kind, size, color, color2, variant, sd);
+            if (!Cache.TryGetValue(key, out var mesh) || mesh == null)
             {
-                if (Application.isPlaying) Destroy(_mesh);
-                else DestroyImmediate(_mesh);
+                mesh = LowPolyModels.Build(this, sd);
+                mesh.hideFlags = HideFlags.DontSave;
+                Cache[key] = mesh;
             }
-            var b = new LowPolyMeshBuilder();
-            LowPolyModels.Build(b, this);
-            _mesh = b.Build(kind.ToString());
-            _mesh.hideFlags = HideFlags.DontSave;
-            mf.sharedMesh = _mesh;
-            mr.sharedMaterial = Palette.Material;
+            GetComponent<MeshFilter>().sharedMesh = mesh;
+            GetComponent<MeshRenderer>().sharedMaterial = Palette.Material;
         }
 
 #if UNITY_EDITOR

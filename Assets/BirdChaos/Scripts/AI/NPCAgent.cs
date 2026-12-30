@@ -24,8 +24,11 @@ namespace BirdChaos
         public float speed = 1.5f;
         public float detectRange = 15f;
         public float maxBirdHeight = 6f;
+        [Tooltip("Дрон-перехватчик: вызывается, когда птица долго висит в небе (см. HeatLevelAI → Небо)")]
+        public bool skyPatrol;
         [Header("Части тела для анимации")]
-        public Transform legLeft, legRight, armLeft, armRight, body;
+        public Transform body;
+        public PersonRig rig;
 
         float _stunnedUntil;
         float _reactUntil;
@@ -34,9 +37,26 @@ namespace BirdChaos
         int _node = -1;
         int _prevNode = -1;
         Vector3 _lane;
-        float _walkPhase;
         bool _chasing;
         float _nextShout;
+        // Застревание: если за 1.5 с не приблизились к цели — меняем маршрут
+        float _stuckCheckAt;
+        float _stuckBestDist = float.MaxValue;
+        // Дрон-перехватчик
+        float _birdLowFor;
+        float _idleFor;
+        bool _gaveUp;
+        // Анти-фарм: один и тот же человек приносит ОХ не чаще раза в 3 с и всё меньше с каждым разом,
+        // а после оглушения помётом 2.5 с невосприимчив к новому оглушению (нельзя держать охрану в стане вечно)
+        int _harassCount;
+        float _nextHarassReward;
+        float _poopStunImmuneUntil;
+
+        CapsuleCollider _cap;
+        static readonly RaycastHit[] CastHits = new RaycastHit[16];
+        static readonly Collider[] Overlaps = new Collider[16];
+        // «Корпус» пешехода для проверки препятствий: от колен до плеч, чтобы не цеплять бордюры и газоны
+        const float BodyLow = 0.75f, BodyHigh = 1.5f, BodyRadius = 0.3f;
 
         public bool Stunned => Time.time < _stunnedUntil;
         public bool IsChasing => _chasing;
@@ -48,8 +68,17 @@ namespace BirdChaos
         {
             float roundMult = 1f + 0.12f * (RunData.Round - 1);
             speed *= roundMult;
-            _lane = new Vector3(Random.Range(-3.8f, 3.8f), 0, Random.Range(-3.8f, 3.8f));
+            RollLane();
             _nextAttack = Time.time + 1.5f;
+            _cap = GetComponent<CapsuleCollider>();
+            if (type != NPCType.Drone) ResolvePenetration(); // мог заспавниться внутри машины
+        }
+
+        /// <summary>Полоса движения по улице. Машины припаркованы в 2.65–4.55 м от оси улицы,
+        /// поэтому пешеходы ходят по полосе ±2.2 м и не упираются в них.</summary>
+        void RollLane()
+        {
+            _lane = new Vector3(Random.Range(-2.2f, 2.2f), 0, Random.Range(-2.2f, 2.2f));
         }
 
         public void Stun(float duration)
@@ -66,12 +95,18 @@ namespace BirdChaos
             {
                 _reactUntil = Time.time + 2f;
                 Shout(Random.value < 0.5f ? "ФУ!" : "Ах ты ж!");
-                Award(Mathf.RoundToInt(10 * mult), "Обгадил прохожего");
+                HarassAward(10 * mult, "Обгадил прохожего");
             }
             else
             {
-                Stun(mods != null ? mods.PoopStunTime : 1.5f);
-                Award(Mathf.RoundToInt(15 * mult), type == NPCType.Drone ? "Залепил камеру дрона" : "Обгадил " + Title);
+                if (!Stunned && Time.time >= _poopStunImmuneUntil)
+                {
+                    float t = mods != null ? mods.PoopStunTime : 1.5f;
+                    Stun(t);
+                    _poopStunImmuneUntil = Time.time + t + 2.5f;
+                }
+                else if (!Stunned) Shout("Не возьмёшь!");
+                HarassAward(15 * mult, type == NPCType.Drone ? "Залепил камеру дрона" : "Обгадил " + Title);
             }
         }
 
@@ -79,7 +114,17 @@ namespace BirdChaos
         {
             Stun(1.5f);
             Shout("ОЙ!");
-            Award(15, "Прямо по голове!");
+            HarassAward(15, "Прямо по голове!");
+        }
+
+        /// <summary>ОХ за пакость конкретному человеку: 100% → 50% → 25%, дальше ничего; не чаще раза в 3 с.</summary>
+        void HarassAward(float amount, string reason)
+        {
+            if (Time.time < _nextHarassReward || _harassCount >= 3) return;
+            _nextHarassReward = Time.time + 3f;
+            int value = Mathf.Max(1, Mathf.RoundToInt(amount / (1 << _harassCount)));
+            _harassCount++;
+            Award(value, reason);
         }
 
         string Title
@@ -153,15 +198,16 @@ namespace BirdChaos
             }
             else if (_chasing)
             {
-                if (ai != null && !ai.LineClear(transform.position, bird.transform.position))
+                bool visible = ai == null || ai.LineClear(transform.position + Vector3.up, bird.transform.position);
+                if (!visible)
                     dest = NextNodeToward(birdFlat, ai);
                 else
                 {
                     dest = birdFlat;
                     _node = -1;
                 }
-                if (type == NPCType.Babushka && flatDist < 7f) moveSpeed = 0f; // бабка стреляет издалека
-                TryAttack(bird, flatDist, birdHeight);
+                if (visible && type == NPCType.Babushka && flatDist < 7f) moveSpeed = 0f; // бабка стреляет издалека
+                if (visible) TryAttack(bird, flatDist, birdHeight);
             }
             else
             {
@@ -177,10 +223,12 @@ namespace BirdChaos
                 step = moveSpeed;
                 transform.position += dir * moveSpeed * dt;
                 Face(dir, dt);
+                if (!_chasing) CheckStuck(delta.magnitude);
             }
             var p = transform.position;
             p.y = 0f;
             transform.position = p;
+            ResolvePenetration();
             Animate(step, dt);
         }
 
@@ -195,6 +243,7 @@ namespace BirdChaos
                 _prevNode = _node;
                 _node = next;
                 target = ai.Nodes[_node] + _lane;
+                _stuckBestDist = float.MaxValue;
             }
             return target;
         }
@@ -214,17 +263,103 @@ namespace BirdChaos
 
         Vector3 Avoid(Vector3 dir)
         {
-            Vector3 origin = transform.position + Vector3.up * 0.9f;
-            if (!HeatLevelAI.IsObstacleHit(origin, dir, 1.6f)) return dir;
-            for (int i = 1; i <= 4; i++)
+            if (!BodyBlocked(dir, 1.6f)) return dir;
+            for (int i = 1; i <= 5; i++)
             {
-                foreach (int s in new[] { 1, -1 })
+                for (int s = 1; s >= -1; s -= 2)
                 {
                     Vector3 d = Quaternion.Euler(0, 30f * i * s, 0) * dir;
-                    if (!HeatLevelAI.IsObstacleHit(origin, d, 1.6f)) return d;
+                    if (!BodyBlocked(d, 1.6f)) return d;
                 }
             }
             return -dir;
+        }
+
+        /// <summary>Твёрдое препятствие для пешехода: любые статичные коллайдеры (дома, машины, скамейки, киоски,
+        /// фонари, деревья). Не считаются: триггеры, подвижные предметы (урны, еда), другие NPC и птица.</summary>
+        bool IsSolid(Collider c)
+        {
+            if (c == null || c.isTrigger) return false;
+            if (c.transform.IsChildOf(transform)) return false;
+            var rb = c.attachedRigidbody;
+            if (rb != null && !rb.isKinematic) return false;
+            if (rb != null && (rb.GetComponent<NPCAgent>() != null || rb.GetComponent<BirdController>() != null || rb.GetComponent<Pickup>() != null))
+                return false;
+            return true;
+        }
+
+        bool BodyBlocked(Vector3 dir, float dist)
+        {
+            Vector3 pos = transform.position;
+            Vector3 a = pos + Vector3.up * BodyLow, b = pos + Vector3.up * BodyHigh;
+            int n = Physics.CapsuleCastNonAlloc(a, b, BodyRadius, dir, CastHits, dist, ~0, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < n; i++)
+            {
+                // distance 0 = уже пересекаемся; это разруливает ResolvePenetration
+                if (CastHits[i].distance <= 0f) continue;
+                if (IsSolid(CastHits[i].collider)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Выталкивает пешехода из машин и прочих препятствий (по горизонтали).
+        /// Страховка на случай спавна внутри объекта или резкой погони.</summary>
+        void ResolvePenetration()
+        {
+            if (_cap == null) return;
+            for (int iter = 0; iter < 3; iter++)
+            {
+                Vector3 pos = transform.position;
+                int n = Physics.OverlapCapsuleNonAlloc(pos + Vector3.up * BodyLow, pos + Vector3.up * BodyHigh, BodyRadius,
+                    Overlaps, ~0, QueryTriggerInteraction.Ignore);
+                Vector3 push = Vector3.zero;
+                for (int i = 0; i < n; i++)
+                {
+                    var c = Overlaps[i];
+                    if (!IsSolid(c)) continue;
+                    if (Physics.ComputePenetration(_cap, pos, transform.rotation, c, c.transform.position, c.transform.rotation,
+                            out Vector3 dir, out float dist))
+                    {
+                        Vector3 flat = new Vector3(dir.x, 0f, dir.z);
+                        if (flat.magnitude > 0.3f)
+                        {
+                            push += flat.normalized * (dist * flat.magnitude + 0.01f);
+                        }
+                        else
+                        {
+                            // Физика предлагает вытолкнуть вверх (низкий объект вроде скамейки) — выходим вбок, от центра
+                            Vector3 away = pos - c.bounds.center;
+                            away.y = 0f;
+                            if (away.sqrMagnitude < 1e-4f) away = -transform.forward;
+                            push += away.normalized * 0.1f;
+                        }
+                    }
+                }
+                if (push == Vector3.zero) return;
+                transform.position = pos + push;
+            }
+        }
+
+        void CheckStuck(float distToDest)
+        {
+            if (distToDest < _stuckBestDist - 0.3f)
+            {
+                _stuckBestDist = distToDest;
+                _stuckCheckAt = Time.time + 1.5f;
+                return;
+            }
+            if (Time.time < _stuckCheckAt) return;
+            // Упёрлись: идём к соседнему перекрёстку другой полосой
+            var ai = HeatLevelAI.Instance;
+            if (ai != null && ai.Nodes.Length > 0 && _node >= 0)
+            {
+                int next = ai.RandomNeighbor(_node, -1);
+                _prevNode = _node;
+                _node = next;
+            }
+            RollLane();
+            _stuckBestDist = float.MaxValue;
+            _stuckCheckAt = Time.time + 1.5f;
         }
 
         void Face(Vector3 dir, float dt)
@@ -250,7 +385,7 @@ namespace BirdChaos
                     }
                     break;
                 case NPCType.Babushka:
-                    if (flatDist < 12f && HeatLevelAI.Instance != null && HeatLevelAI.Instance.LineClear(transform.position, bird.transform.position))
+                    if (flatDist < 12f)
                     {
                         _nextAttack = Time.time + Mathf.Max(1.4f, 3.2f - 0.3f * (RunData.Round - 1));
                         _attackAnimUntil = Time.time + 0.4f;
@@ -275,15 +410,39 @@ namespace BirdChaos
             Vector3 pos = transform.position;
             Vector3 dest;
             _chasing = bird != null && !birdSafe && !bird.ControlsLocked;
+            if (skyPatrol)
+            {
+                // Перехватчик охотится только в небе. Птица опустилась ниже skyHeight на 1 с —
+                // дрон окончательно теряет её и улетает (раньше снова цеплялся при каждом взмахе выше 9.5 м).
+                bool low = bird == null || bird.transform.position.y < (ai != null ? ai.skyHeight : 14f);
+                _birdLowFor = low ? _birdLowFor + dt : 0f;
+                if (_birdLowFor >= 1f) _gaveUp = true;
+                _chasing &= !_gaveUp;
+                _idleFor = _chasing ? 0f : _idleFor + dt;
+                if (_idleFor > 5f) { Destroy(gameObject); return; }
+            }
             if (_chasing)
             {
                 dest = bird.transform.position + Vector3.up * 0.4f;
-                if (ai != null && !ai.LineClear(pos, dest)) dest.y = Mathf.Max(dest.y, 26f); // перелетаем крыши
-                if (Time.time >= _nextAttack && Vector3.Distance(pos, bird.transform.position + Vector3.up * 0.4f) < 1.9f && !bird.Stunned)
+                bool visible = ai == null || ai.LineClear(pos, dest);
+                if (!visible)
+                {
+                    float clearance = CityGenerator.DroneClearance;
+                    dest = pos.y < clearance - 0.1f
+                        ? new Vector3(pos.x, clearance, pos.z)
+                        : new Vector3(dest.x, clearance, dest.z);
+                }
+                bool canNet = !skyPatrol || bird.transform.position.y >= (ai != null ? ai.skyHeight : 14f);
+                if (canNet && visible && Time.time >= _nextAttack && Vector3.Distance(pos, bird.transform.position + Vector3.up * 0.4f) < 1.9f && !bird.Stunned)
                 {
                     _nextAttack = Time.time + 3f;
                     if (EvacuationManager.Instance != null) EvacuationManager.Instance.OnBirdCaught("Дрон спецназа накрыл сетью!");
                 }
+            }
+            else if (skyPatrol)
+            {
+                dest = pos + transform.forward * 10f;
+                dest.y = CityGenerator.DroneClearance;
             }
             else
             {
@@ -303,23 +462,10 @@ namespace BirdChaos
         void Animate(float moveSpeed, float dt)
         {
             if (type == NPCType.Drone) return;
-            _walkPhase += dt * (moveSpeed > 0.01f ? 4f + moveSpeed * 1.5f : 0f);
-            float amp = moveSpeed > 0.01f ? Mathf.Clamp(15f + moveSpeed * 6f, 0f, 45f) : 0f;
-            float s = Mathf.Sin(_walkPhase) * amp;
-            if (legLeft != null) legLeft.localRotation = Quaternion.Euler(s, 0, 0);
-            if (legRight != null) legRight.localRotation = Quaternion.Euler(-s, 0, 0);
-
-            bool angry = Time.time < _reactUntil;
-            bool attacking = Time.time < _attackAnimUntil;
-            if (armLeft != null)
-                armLeft.localRotation = angry ? Quaternion.Euler(-150f + Mathf.Sin(Time.time * 18f) * 25f, 0, 10f) : Quaternion.Euler(-s, 0, 0);
-            if (armRight != null)
-            {
-                if (attacking) armRight.localRotation = Quaternion.Euler(-120f, 0, 0);
-                else if (_chasing && (type == NPCType.Guard || type == NPCType.Janitor)) armRight.localRotation = Quaternion.Euler(-60f + Mathf.Sin(Time.time * 6f) * 15f, 0, 0);
-                else if (angry) armRight.localRotation = Quaternion.Euler(-150f + Mathf.Cos(Time.time * 18f) * 25f, 0, -10f);
-                else armRight.localRotation = Quaternion.Euler(s, 0, 0);
-            }
+            if (rig == null) return;
+            var bird = BirdController.Instance;
+            bool reaching = _chasing && (type == NPCType.Guard || type == NPCType.Janitor);
+            rig.Animate(moveSpeed, Time.time < _reactUntil, Time.time < _attackAnimUntil, reaching, bird != null ? bird.transform : null, dt);
         }
     }
 }

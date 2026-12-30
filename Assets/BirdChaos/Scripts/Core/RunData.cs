@@ -42,7 +42,7 @@ namespace BirdChaos
             Round = 1;
             Owned.Clear();
             History.Clear();
-            SessionId = System.DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            SessionId = System.DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
         }
     }
 }

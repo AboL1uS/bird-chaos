@@ -10,6 +10,7 @@ namespace BirdChaos
     /// </summary>
     public static class CityGenerator
     {
+        public const float DroneClearance = 42f;
         public const int Blocks = 4;
         public const float Street = 12f;
         public const float BlockSize = 30f;
@@ -45,14 +46,14 @@ namespace BirdChaos
             var rnd = new System.Random(seed);
             var res = new Result();
 
-            SetupLighting();
+            Atmosphere.Setup();
 
             var city = new GameObject("City").transform;
             var props = new GameObject("Props").transform;
             var loot = new GameObject("Loot").transform;
 
             // Асфальт + разметка
-            Factory.Slab(city, "Ground", new Vector3(0, -0.3f, 0), new Vector3(2 * (HalfExtent + Margin) + 60f, 0.3f, 2 * (HalfExtent + Margin) + 60f), PC.Asphalt, PC.DarkGray);
+            Factory.Slab(city, "Ground", new Vector3(0, -0.3f, 0), new Vector3(2 * (HalfExtent + Margin) + 160f, 0.3f, 2 * (HalfExtent + Margin) + 160f), PC.Asphalt, PC.DarkGray);
             var marks = new GameObject("RoadMarkings");
             marks.transform.SetParent(city, false);
             LowPolyModel.Add(marks, ModelKind.RoadMarkings, Vector3.one, PC.White);
@@ -92,6 +93,7 @@ namespace BirdChaos
 
             BuildStreetProps(props, rnd);
             BuildBoundary(city, rnd);
+            Decorate(props);
 
             // Птица
             Vector3 spawn = respawn != null ? respawn.position : Vector3.up * 3f;
@@ -102,8 +104,7 @@ namespace BirdChaos
             var camGo = new GameObject("Main Camera");
             camGo.tag = "MainCamera";
             var cam = camGo.AddComponent<Camera>();
-            cam.clearFlags = CameraClearFlags.SolidColor;
-            cam.backgroundColor = new Color(0.62f, 0.82f, 0.96f);
+            Atmosphere.SetupCamera(cam);
             cam.fieldOfView = 62f;
             cam.nearClipPlane = 0.1f;
             cam.farClipPlane = 450f;
@@ -131,31 +132,6 @@ namespace BirdChaos
             npcRoot.transform.SetParent(sys.transform, false);
 
             return res;
-        }
-
-        // ------------------------------------------------------------------ Свет и атмосфера
-        static void SetupLighting()
-        {
-            var sunGo = new GameObject("Sun");
-            var sun = sunGo.AddComponent<Light>();
-            sun.type = LightType.Directional;
-            sun.color = new Color(1f, 0.95f, 0.86f);
-            sun.intensity = 1.0f; // было 1.35: в Linear без тонмаппинга картинка пересвечивалась
-            sun.shadows = LightShadows.Soft;
-            sun.shadowStrength = 0.75f;
-            sunGo.transform.rotation = Quaternion.Euler(52f, -38f, 0f);
-            RenderSettings.sun = sun;
-
-            RenderSettings.skybox = null;
-            RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = new Color(0.42f, 0.48f, 0.58f);
-            RenderSettings.ambientEquatorColor = new Color(0.36f, 0.37f, 0.38f);
-            RenderSettings.ambientGroundColor = new Color(0.2f, 0.19f, 0.18f);
-            RenderSettings.fog = true;
-            RenderSettings.fogMode = FogMode.Linear;
-            RenderSettings.fogColor = new Color(0.66f, 0.83f, 0.95f);
-            RenderSettings.fogStartDistance = 90f;
-            RenderSettings.fogEndDistance = 260f;
         }
 
         // ------------------------------------------------------------------ Кварталы
@@ -198,8 +174,9 @@ namespace BirdChaos
 
             var rp = new GameObject("RespawnPoint");
             rp.transform.SetParent(f.transform, false);
-            rp.transform.localPosition = new Vector3(0, 2.6f, -1.4f);
-            rp.transform.localRotation = Quaternion.Euler(0, 45f, 0);
+            // Спавн на траве перед кормушкой (а не под её крышей — там птица упиралась в крышу при взлёте)
+            rp.transform.localPosition = new Vector3(3.4f, 0.15f, 3.4f);
+            rp.transform.localRotation = Quaternion.Euler(0, 135f, 0); // камера сзади не упирается в столбы кормушки
             var pp = new GameObject("PilePoint");
             pp.transform.SetParent(f.transform, false);
             pp.transform.localPosition = new Vector3(0, 2.75f, 0.6f);
@@ -263,7 +240,7 @@ namespace BirdChaos
             float y = Curb;
             // Здание кафе в глубине квартала
             Factory.Building(block, c + new Vector3(0, y, 7.5f), new Vector3(24f, 9f + (float)rnd.NextDouble() * 6f, 12f),
-                Walls[rnd.Next(Walls.Length)], PC.DarkRed, rnd.Next(9999));
+                Walls[rnd.Next(Walls.Length)], PC.DarkRed, rnd.Next(9999), 15);
             // Летняя веранда: столики с зонтиками и едой
             PC[] umb = { PC.Red, PC.Blue, PC.Green, PC.Orange };
             int questTable = rnd.Next(6);
@@ -293,7 +270,7 @@ namespace BirdChaos
         {
             float y = Curb;
             Factory.Building(block, c + new Vector3(7.5f, y, 7.5f), new Vector3(12f, 14f + (float)rnd.NextDouble() * 8f, 12f),
-                Walls[rnd.Next(Walls.Length)], Roofs[rnd.Next(Roofs.Length)], rnd.Next(9999));
+                Walls[rnd.Next(Walls.Length)], Roofs[rnd.Next(Roofs.Length)], rnd.Next(9999), 15);
             PC[] aw = { PC.Red, PC.Blue, PC.Green, PC.Orange };
             Vector3[] stalls = { new Vector3(-8f, 0, -9f), new Vector3(-8f, 0, -1f), new Vector3(1f, 0, -9f), new Vector3(-8f, 0, 8f) };
             int[] foods = { 3, 0, 5, 3 };
@@ -332,7 +309,7 @@ namespace BirdChaos
                 float d = 9.5f + (float)rnd.NextDouble() * 3f;
                 float h = 7f + (float)rnd.NextDouble() * 18f;
                 if (rnd.Next(8) == 0) h += 12f; // иногда — высотка
-                Factory.Building(block, lot, new Vector3(w, h, d), Walls[rnd.Next(Walls.Length)], Roofs[rnd.Next(Roofs.Length)], rnd.Next(99999));
+                Factory.Building(block, lot, new Vector3(w, h, d), Walls[rnd.Next(Walls.Length)], Roofs[rnd.Next(Roofs.Length)], rnd.Next(99999), (sz < 0 ? 1 : 4) | (sx < 0 ? 2 : 8));
             }
             Factory.Bin(props, c + new Vector3(-14f, y, 0f));
             Factory.Bin(props, c + new Vector3(14f, y, 0f));
@@ -365,6 +342,55 @@ namespace BirdChaos
             }
         }
 
+        /// <summary>
+        /// Оживление улиц: деревья вдоль тротуаров, клумбы, светофоры, знаки, велосипеды, остановки, гирлянды.
+        /// Свой генератор случайных чисел, поэтому расположение домов, еды и заданий не меняется.
+        /// </summary>
+        static void Decorate(Transform props)
+        {
+            var root = new GameObject("Decor").transform;
+            root.SetParent(props, false);
+            var rnd = new System.Random(77);
+            float R(float a, float b) => a + (float)rnd.NextDouble() * (b - a);
+            PC[] bikes = { PC.Red, PC.Teal, PC.Blue, PC.Orange };
+            float edge = BlockSize * 0.5f - 1.0f;
+            for (int bx = 0; bx < Blocks; bx++)
+                for (int bz = 0; bz < Blocks; bz++)
+                {
+                    char kind = Layout[bx, bz];
+                    Vector3 c = BlockCenter(bx, bz) + Vector3.up * Curb;
+                    bool green = kind == 'P' || kind == 'F';
+                    for (int side = 0; side < 4; side++)
+                    {
+                        Quaternion q = Quaternion.Euler(0, side * 90f, 0);
+                        Vector3 At(float along, float inset = 0f) => c + q * new Vector3(along, 0, -(edge - inset));
+                        // открытая сторона рынка и веранда кафе остаются свободными
+                        bool open = side == 0 && (kind == 'C' || kind == 'M');
+                        if (!open)
+                            foreach (float t in new[] { -8f, 4.5f })
+                            {
+                                if (rnd.Next(5) == 0) continue;
+                                Factory.Decor(root, "StreetTree", At(t + R(-0.8f, 0.8f), 0.1f), 0f, ModelKind.Tree, new Vector3(1, 0.78f + 0.08f * rnd.Next(4), 1), PC.Green, rnd.Next(6) == 0 ? 1 : 0, rnd.Next(9999));
+                            }
+                        if (rnd.Next(2) == 0) Factory.Decor(root, "Planter", At(R(-3f, 0.5f)), side * 90f, ModelKind.Planter, Vector3.one, PC.White, 0, rnd.Next(100));
+                        if (rnd.Next(4) == 0) Factory.Decor(root, "Bike", At(R(8.5f, 11f), 0.1f), side * 90f + 90f + R(-8, 8), ModelKind.Bike, Vector3.one, bikes[rnd.Next(4)]);
+                        Factory.Decor(root, "TrafficLight", c + q * new Vector3(BlockSize * 0.5f - 0.45f, 0, -(BlockSize * 0.5f - 2.0f)), side * 90f + 90f, ModelKind.TrafficLight, Vector3.one);
+                        if (rnd.Next(2) == 0) Factory.Decor(root, "Sign", At(-11.6f, -0.35f), side * 90f + 180f, ModelKind.StreetSign, Vector3.one, PC.White, rnd.Next(3));
+                        if (green)
+                            foreach (float t in new[] { -9.6f, -5.4f, 5.4f, 9.6f })
+                                Factory.Decor(root, "Hedge", c + q * new Vector3(t, 0.06f, -(BlockSize * 0.5f - 2.7f)), side * 90f, ModelKind.Hedge, new Vector3(4f, 1, 1), PC.White, 0, rnd.Next(100));
+                    }
+                    if (kind == 'B' && rnd.Next(2) == 0)
+                        Factory.Decor(root, "BusStop", c + new Vector3(8.8f, 0, -(edge - 0.2f)), 180f, ModelKind.BusStop, Vector3.one);
+                }
+            // Гирлянды через улицы у кафе и рынка
+            for (int bx = 0; bx < Blocks; bx++)
+                for (int bz = 0; bz < Blocks; bz++)
+                    if (Layout[bx, bz] == 'C' || Layout[bx, bz] == 'M')
+                        for (int i = 0; i < 3; i++)
+                            Factory.Decor(root, "Festoon", new Vector3(BlockCenter(bx, bz).x - 9f + i * 9f, 7.4f, Line(bz)), 90f, ModelKind.Festoon, new Vector3(Street + 3.2f, 1, 1), PC.White, 0, rnd.Next(100));
+        }
+
         static void BuildBoundary(Transform city, System.Random rnd)
         {
             float e = HalfExtent + Margin;
@@ -380,6 +406,18 @@ namespace BirdChaos
                 w.transform.position = xAxis ? new Vector3(s * (e + 1f), 40f, 0) : new Vector3(0, 40f, s * (e + 1f));
                 col.size = xAxis ? new Vector3(2f, 80f, 2 * e + 4f) : new Vector3(2 * e + 4f, 80f, 2f);
             }
+            // Второй ряд подальше: за крышами виден город, а не пустота
+            var far = new System.Random(5);
+            float e2 = e + 38f;
+            for (int i = 0; i < 4; i++)
+                for (float t = -e2; t <= e2; t += 24f)
+                {
+                    float off2 = (i % 2 == 0 ? -1 : 1) * (e2 + (float)far.NextDouble() * 10f);
+                    float h2 = 22f + (float)far.NextDouble() * 30f;
+                    var b = Factory.Decor(walls, "FarBuilding", i < 2 ? new Vector3(off2, 0, t) : new Vector3(t, 0, off2), 0f, ModelKind.Building,
+                        new Vector3(15f, h2, 15f), Walls[far.Next(Walls.Length)], ArtBuildings.Far, far.Next(99999));
+                    b.GetComponent<MeshRenderer>().shadowCastingMode = ShadowCastingMode.Off;
+                }
             // Фоновые дома за границей — горизонт города
             for (int i = 0; i < 4; i++)
             {
@@ -389,7 +427,7 @@ namespace BirdChaos
                     float off = s * (e + 12f);
                     Vector3 p = i < 2 ? new Vector3(off, 0, t) : new Vector3(t, 0, off);
                     float h = 12f + (float)rnd.NextDouble() * 26f;
-                    Factory.Building(walls, p, new Vector3(13f, h, 13f), Walls[rnd.Next(Walls.Length)], Roofs[rnd.Next(Roofs.Length)], rnd.Next(99999));
+                    Factory.Building(walls, p, i < 2 ? new Vector3(13f, h, 15.9f) : new Vector3(15.9f, h, 13f), Walls[rnd.Next(Walls.Length)], Roofs[rnd.Next(Roofs.Length)], rnd.Next(99999), ArtBuildings.Far);
                 }
             }
         }

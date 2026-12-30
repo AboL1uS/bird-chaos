@@ -23,41 +23,42 @@ namespace BirdChaos
 
         static readonly Color32[] Colors =
         {
-            new Color32(245, 245, 242, 255), // White
+            new Color32(242, 240, 234, 255), // White
             new Color32(230, 228, 220, 255), // OffWhite
             new Color32(190, 194, 200, 255), // LightGray
             new Color32(138, 143, 152, 255), // Gray
             new Color32(72, 76, 84, 255),    // DarkGray
             new Color32(28, 28, 32, 255),    // Black
-            new Color32(245, 190, 40, 255),  // Yellow
-            new Color32(240, 128, 40, 255),  // Orange
-            new Color32(220, 60, 55, 255),   // Red
-            new Color32(140, 35, 40, 255),   // DarkRed
-            new Color32(240, 140, 170, 255), // Pink
-            new Color32(130, 80, 170, 255),  // Purple
-            new Color32(150, 100, 60, 255),  // Brown
-            new Color32(95, 62, 40, 255),    // DarkBrown
-            new Color32(225, 195, 140, 255), // Beige
+            new Color32(240, 186, 52, 255),  // Yellow
+            new Color32(228, 122, 48, 255),  // Orange
+            new Color32(200, 58, 48, 255),   // Red
+            new Color32(146, 58, 46, 255),   // DarkRed
+            new Color32(218, 166, 160, 255), // Pink
+            new Color32(112, 82, 146, 255),  // Purple
+            new Color32(140, 98, 64, 255),  // Brown
+            new Color32(84, 58, 40, 255),    // DarkBrown
+            new Color32(214, 194, 158, 255), // Beige
             new Color32(240, 196, 160, 255), // Skin
-            new Color32(95, 175, 75, 255),   // Green
-            new Color32(55, 120, 60, 255),   // DarkGreen
-            new Color32(130, 190, 90, 255),  // Grass
-            new Color32(150, 215, 185, 255), // Mint
-            new Color32(60, 120, 210, 255),  // Blue
-            new Color32(35, 55, 110, 255),   // DarkBlue
+            new Color32(104, 146, 66, 255),   // Green
+            new Color32(58, 96, 50, 255),   // DarkGreen
+            new Color32(104, 128, 66, 255),  // Grass
+            new Color32(180, 198, 178, 255), // Mint
+            new Color32(58, 104, 164, 255),  // Blue
+            new Color32(40, 54, 88, 255),   // DarkBlue
             new Color32(150, 205, 240, 255), // SkyBlue
             new Color32(70, 105, 140, 255),  // Window
-            new Color32(88, 92, 100, 255),   // Asphalt
-            new Color32(175, 172, 165, 255), // Sidewalk
-            new Color32(240, 225, 190, 255), // Cream
-            new Color32(240, 175, 140, 255), // Peach
-            new Color32(185, 165, 215, 255), // Lavender
-            new Color32(165, 200, 225, 255), // LightBlue
-            new Color32(60, 160, 160, 255),  // Teal
+            new Color32(84, 86, 90, 255),   // Asphalt
+            new Color32(172, 166, 156, 255), // Sidewalk
+            new Color32(236, 222, 192, 255), // Cream
+            new Color32(226, 182, 150, 255), // Peach
+            new Color32(188, 180, 192, 255), // Lavender
+            new Color32(170, 190, 200, 255), // LightBlue
+            new Color32(62, 134, 132, 255),  // Teal
             new Color32(230, 175, 50, 255),  // Gold
         };
 
-        public const string ResourceName = "BirdChaosPalette";
+        public const string ResourceName = "BirdChaosWorld";
+        public const string ShaderName = "BirdChaos/World";
         static Texture2D _texture;
         static Material _material;
 
@@ -120,7 +121,8 @@ namespace BirdChaos
 
         public static Shader FindLitShader()
         {
-            Shader shader = Shader.Find("Universal Render Pipeline/Lit");
+            Shader shader = Shader.Find(ShaderName);
+            if (shader == null) shader = Shader.Find("Universal Render Pipeline/Lit");
             if (shader == null) shader = Shader.Find("Universal Render Pipeline/Simple Lit");
             if (shader == null) shader = Shader.Find("Standard");
             if (shader == null) shader = Shader.Find("Diffuse");
@@ -139,7 +141,7 @@ namespace BirdChaos
             if (mat.HasProperty("_Glossiness")) mat.SetFloat("_Glossiness", 0.08f);
             if (mat.HasProperty("_Metallic")) mat.SetFloat("_Metallic", 0f);
             if (mat.HasProperty("_SpecularHighlights")) mat.SetFloat("_SpecularHighlights", 0f);
-            mat.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+            if (shader.name != ShaderName) mat.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
             mat.enableInstancing = true;
             return mat;
         }

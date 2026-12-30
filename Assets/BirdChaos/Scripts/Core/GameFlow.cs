@@ -4,12 +4,13 @@ using UnityEngine.SceneManagement;
 
 namespace BirdChaos
 {
-    public enum FlowState { Intro, Playing, Caught, Paused, RoundSummary, Shop }
+    public enum FlowState { Intro, Playing, Caught, Paused, RoundSummary, Shop, MainMenu }
 
     /// <summary>
-    /// Игровой цикл раунда (core loop из диздока): Подготовка → Вылет и задание → Хаос и погоня → Эвакуация → Магазин → следующий раунд.
+    /// Игровой цикл раунда (Core loop из ОПД): Подготовка → Вылет и задание → Хаос и погоня → Эвакуация → Магазин → следующий раунд.
     /// Хранит таймер, задание раунда, статистику для проверки гипотезы.
     /// </summary>
+    [DefaultExecutionOrder(-100)]
     public class GameFlow : MonoBehaviour
     {
         public static GameFlow Instance { get; private set; }
@@ -28,16 +29,21 @@ namespace BirdChaos
         public int LastBanked { get; private set; }
         public int LastLost { get; private set; }
 
-        FlowState _beforePause;
+        static FlowState _reloadEntry = FlowState.MainMenu;
+        bool _reloading;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetSceneEntry() => _reloadEntry = FlowState.MainMenu;
 
         void Awake()
         {
             Instance = this;
-            Time.timeScale = 1f;
             TimeLeft = roundDuration;
             Stats = new RoundStats { round = RunData.Round };
             foreach (var id in RunData.Owned) Stats.perks.Add(Modifiers.Get(id).title);
-            SetState(FlowState.Intro);
+            DisplayOptions.Initialize();
+            SetState(_reloadEntry);
+            _reloadEntry = FlowState.MainMenu;
         }
 
         void Start()
@@ -60,22 +66,35 @@ namespace BirdChaos
         public void BeginRound()
         {
             SetState(FlowState.Playing);
-            HUD.Big($"Раунд {RunData.Round}. Вылет!", PC.Yellow);
+            HUD.Big("Вылет!", PC.Yellow);
         }
 
         public void SetState(FlowState s)
         {
             State = s;
+            bool lockCursor = s == FlowState.Playing || s == FlowState.Caught;
+            Cursor.lockState = lockCursor ? CursorLockMode.Locked : CursorLockMode.None;
+            Cursor.visible = !lockCursor;
             Time.timeScale = (s == FlowState.Paused || s == FlowState.RoundSummary || s == FlowState.Shop || s == FlowState.Intro) ? 0f : 1f;
         }
 
         void Update()
         {
-            bool lockCursor = State == FlowState.Playing || State == FlowState.Caught;
-            Cursor.lockState = lockCursor ? CursorLockMode.Locked : CursorLockMode.None;
-            Cursor.visible = !lockCursor;
+            var hud = HUD.Instance;
+            if (hud != null && hud.HasMenuPanel)
+            {
+                if (InputReader.PausePressed) hud.BackFromPanel();
+                return;
+            }
 
-            if (InputReader.RestartPressed) { RestartRun(); return; }
+            if (InputReader.RestartPressed && State != FlowState.MainMenu && State != FlowState.Caught && hud != null)
+            {
+                if (State == FlowState.Playing) SetState(FlowState.Paused);
+                hud.ConfirmRestart();
+                return;
+            }
+
+            if (State == FlowState.MainMenu) return;
 
             if (State == FlowState.Intro)
             {
@@ -85,13 +104,13 @@ namespace BirdChaos
 
             if (InputReader.PausePressed)
             {
-                if (State == FlowState.Playing) { _beforePause = State; SetState(FlowState.Paused); }
-                else if (State == FlowState.Paused) SetState(_beforePause);
+                if (State == FlowState.Playing) SetState(FlowState.Paused);
+                else if (State == FlowState.Paused) SetState(FlowState.Playing);
             }
 
             if (State != FlowState.Playing && State != FlowState.Caught) return;
 
-            float dt = Time.deltaTime;
+            float dt = Mathf.Min(Time.deltaTime, TimeLeft);
             Elapsed += dt;
             TimeLeft -= dt;
             Stats.duration = Elapsed;
@@ -103,8 +122,15 @@ namespace BirdChaos
             if (TimeLeft <= 0f)
             {
                 TimeLeft = 0f;
-                EndRound(false, "Время вышло");
+                if (State == FlowState.Playing) EndRound(false, "Время вышло");
             }
+        }
+
+        public void FinishRecovery()
+        {
+            if (State != FlowState.Caught) return;
+            if (TimeLeft > 0f) SetState(FlowState.Playing);
+            else EndRound(false, "Время вышло");
         }
 
         public void CompleteQuest()
@@ -113,7 +139,7 @@ namespace BirdChaos
             QuestDone = true;
             Stats.questDone = true;
             Stats.questDoneAt = Elapsed;
-            HUD.Big("ЗАДАНИЕ ВЫПОЛНЕНО!\nСиди в кормушке, чтобы эвакуироваться… или ещё пошкодим?", PC.Green);
+            HUD.Big("Есть!\nПосиди в кормушке, чтобы улететь… или ещё пошкодим?", PC.Green);
         }
 
         public void EndRound(bool evacuated, string result)
@@ -132,7 +158,8 @@ namespace BirdChaos
             else
             {
                 LastBanked = 0;
-                LastLost = ChaosManager.Instance != null ? ChaosManager.Instance.LoseUnbanked() : 0;
+                if (ChaosManager.Instance != null) ChaosManager.Instance.LoseUnbanked();
+                LastLost = Stats.chaosLost;
             }
             RunData.History.Add(Stats);
             PlaytestLogger.Write(Stats);
@@ -143,19 +170,22 @@ namespace BirdChaos
 
         public void NextRound()
         {
+            if (_reloading || State != FlowState.Shop) return;
             RunData.Round++;
-            Reload();
+            Reload(FlowState.Intro);
         }
 
-        public void RestartRun()
+        public void RestartRun(bool toMenu = false)
         {
+            if (_reloading) return;
             RunData.ResetRun();
-            Reload();
+            Reload(toMenu ? FlowState.MainMenu : FlowState.Intro);
         }
 
-        static void Reload()
+        void Reload(FlowState entry)
         {
-            Time.timeScale = 1f;
+            _reloading = true;
+            _reloadEntry = entry;
             var scene = SceneManager.GetActiveScene();
             if (scene.buildIndex >= 0)
             {

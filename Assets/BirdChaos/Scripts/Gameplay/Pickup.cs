@@ -58,6 +58,7 @@ namespace BirdChaos
 
         public void Attach(BirdController bird)
         {
+            _droppedAt = -10f;
             IsHeld = true;
             _rb.isKinematic = true;
             foreach (var c in _cols) c.enabled = false;
@@ -68,7 +69,7 @@ namespace BirdChaos
             if (!_stolen && stolenFromPeople && ChaosManager.Instance != null)
                 ChaosManager.Instance.AddChaos(5, "Кража: " + displayName, transform.position);
             _stolen = true;
-            HUD.Toast($"Схвачено: {displayName} ({mass:0.#} кг)" + (mass >= 2f ? " — тяжело!" : ""));
+            if (mass >= 2f) HUD.Toast(displayName + ": тяжело!");
         }
 
         public void Detach(Vector3 velocity)
@@ -99,12 +100,14 @@ namespace BirdChaos
         {
             IsHeld = false;
             IsDeposited = false;
+            _droppedAt = -10f;
             transform.SetParent(null, true);
             _rb.isKinematic = false;
             foreach (var c in _cols) c.enabled = true;
             transform.position = _homePos + Vector3.up * 0.3f;
             transform.rotation = _homeRot;
             _rb.SetVel(Vector3.zero);
+            _rb.angularVelocity = Vector3.zero;
             if (_marker != null) _marker.gameObject.SetActive(true);
         }
 
@@ -115,7 +118,7 @@ namespace BirdChaos
 
         void OnCollisionEnter(Collision c)
         {
-            if (IsHeld || Time.time - _droppedAt > 3f) return;
+            if (IsHeld || IsDeposited || Time.time - _droppedAt > 3f) return;
             var npc = c.collider.GetComponentInParent<NPCAgent>();
             if (npc != null)
             {

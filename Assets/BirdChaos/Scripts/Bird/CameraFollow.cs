@@ -27,6 +27,8 @@ namespace BirdChaos
         float _currentDistance;
         Vector3 _focus;
 
+        float _menu = 1f;
+
         void Awake() { Instance = this; }
 
         void Start()
@@ -84,6 +86,18 @@ namespace BirdChaos
 
             transform.position = focus + rot * Vector3.back * _currentDistance;
             transform.rotation = Quaternion.LookRotation(focus - transform.position, Vector3.up);
+
+            // В главном меню камера медленно облетает чайку спереди: она справа, кнопки слева. При старте плавно уходит за спину.
+            bool menu = GameFlow.Instance != null && GameFlow.Instance.State == FlowState.MainMenu;
+            _menu = Mathf.MoveTowards(_menu, menu ? 1f : 0f, dt / 1.1f);
+            if (_menu > 0f)
+            {
+                float a = targetYaw + 158f + Mathf.Sin(Time.unscaledTime * 0.16f) * 16f, k = Mathf.SmoothStep(0f, 1f, _menu);
+                Quaternion q = Quaternion.Euler(5f, a, 0f);
+                Vector3 p = target.position + Vector3.up * 0.62f - q * Vector3.forward * 2.7f - q * Vector3.right * 0.85f;
+                transform.position = Vector3.Lerp(transform.position, p, k);
+                transform.rotation = Quaternion.Slerp(transform.rotation, q, k);
+            }
         }
     }
 }

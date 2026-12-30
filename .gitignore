@@ -19,3 +19,10 @@
 .idea/
 crashlytics-buildid.txt
 sysinfo.txt
+
+# Local only: builds, trailer sources, test screenshots
+*.zip
+/Trailer/
+/Screenshots/
+__pycache__/
+*.blend1

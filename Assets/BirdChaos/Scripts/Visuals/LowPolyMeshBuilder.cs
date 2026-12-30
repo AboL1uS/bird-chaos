@@ -15,6 +15,8 @@ namespace BirdChaos
         readonly List<Vector3> _v = new List<Vector3>(512);
         readonly List<Vector2> _uv = new List<Vector2>(512);
         readonly List<int> _t = new List<int>(1024);
+        readonly List<Color32> _c = new List<Color32>(512);
+        readonly List<Vector4> _d = new List<Vector4>(512);
 
         /// <summary>Дополнительное преобразование для всех добавляемых точек.</summary>
         public Matrix4x4 Transform = Matrix4x4.identity;
@@ -40,6 +42,9 @@ namespace BirdChaos
             var uv = Palette.UV(col);
             _uv.Add(uv); _uv.Add(uv); _uv.Add(uv);
             _t.Add(i); _t.Add(i + 1); _t.Add(i + 2);
+            Color32 cc = Palette.Get(col);
+            var d = new Vector4(M.Plain, 0.2f, 0f, 0f);
+            for (int k = 0; k < 3; k++) { _c.Add(cc); _d.Add(d); }
         }
 
         /// <summary>Двусторонний треугольник (для крыльев, хвоста, флагов).</summary>
@@ -212,6 +217,8 @@ namespace BirdChaos
             if (_v.Count > 65000) m.indexFormat = IndexFormat.UInt32;
             m.SetVertices(_v);
             m.SetUVs(0, _uv);
+            m.SetColors(_c);
+            m.SetUVs(1, _d);
             m.SetTriangles(_t, 0);
             m.RecalculateNormals();
             m.RecalculateBounds();
