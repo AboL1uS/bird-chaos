@@ -57,7 +57,9 @@ namespace BirdChaos
 
         void Update()
         {
-            if (!HasBattleCry || GameFlow.Instance == null || !GameFlow.Instance.IsPlaying) return;
+            var bird = BirdController.Instance;
+            if (!HasBattleCry || bird == null || bird.Stunned || bird.ControlsLocked ||
+                GameFlow.Instance == null || !GameFlow.Instance.IsPlaying) return;
             if (InputReader.AbilityPressed) TryBattleCry();
         }
 
@@ -83,6 +85,7 @@ namespace BirdChaos
             if (hit > 0 && ChaosManager.Instance != null)
                 ChaosManager.Instance.AddChaos(3 * hit, "Боевой крик", transform.position);
             Effects.Ring(transform.position, cryRadius, PC.Red);
+            if (BirdController.Instance != null && BirdController.Instance.visual != null) BirdController.Instance.visual.Screech(0.9f);
         }
     }
 }

@@ -151,8 +151,8 @@ namespace BirdChaos
             HeatLevel = lvl;
             if (GameFlow.Instance != null)
                 GameFlow.Instance.Stats.maxHeat = Mathf.Max(GameFlow.Instance.Stats.maxHeat, lvl);
-            if (lvl > prev) HUD.Big($"УГРОЗА {lvl}: {LevelName(lvl).ToUpper()}!", LevelColor(lvl));
-            else HUD.Big($"Угроза снизилась до {lvl}", LevelColor(lvl));
+            if (lvl > prev) HUD.Big(LevelName(lvl) + "!", LevelColor(lvl));
+            else HUD.Toast("Город немного успокоился");
             HeatLevelChanged?.Invoke(prev, lvl);
         }
     }

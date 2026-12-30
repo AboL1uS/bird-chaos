@@ -37,7 +37,15 @@ namespace BirdChaos
         public float maxStamina = 100f;
         public float flapCost = 20f;
         public float boostCost = 28f;
-        public float regenAir = 12f;
+        [Tooltip("Восстановление в планировании ниже высоты разреженного воздуха")]
+        public float regenGlideLow = 8f;
+        [Header("Высота (разреженный воздух)")]
+        [Tooltip("Выше этой высоты выносливость в воздухе не восстанавливается, а взмахи дорожают")]
+        public float thinAirHeight = 12f;
+        [Tooltip("На сколько дорожают взмахи и рывок за каждые 10 м выше thinAirHeight (1 = +100%)")]
+        public float thinAirCostPer10m = 1f;
+        [Tooltip("Выдохлась в воздухе: взмахи и рывок недоступны, пока выносливость не восстановится до этого уровня")]
+        public float exhaustRecover = 35f;
         public float regenGround = 45f;
         [Header("Груз")]
         [Tooltip("Насколько каждый кг добычи ухудшает скорость/набор высоты")]
@@ -55,6 +63,10 @@ namespace BirdChaos
         public bool Flapping { get; private set; }
         public bool Boosting { get; private set; }
         public float Stamina { get; private set; }
+        /// <summary>Выносливость кончилась в воздухе: только планирование вниз, пока не отдохнёт.</summary>
+        public bool Exhausted { get; private set; }
+        /// <summary>Птица выше thinAirHeight: восстановления нет, взмахи дороже.</summary>
+        public bool InThinAir => !Grounded && transform.position.y > thinAirHeight;
         public bool Stunned => Time.time < _stunnedUntil;
         public bool ControlsLocked { get; set; }
         public Pickup Carried { get; private set; }
@@ -138,14 +150,17 @@ namespace BirdChaos
             bool control = CanControl;
             bool flapHeld = control && InputReader.Flap;
             bool descend = control && InputReader.Descend;
-            Boosting = control && InputReader.Boost && !Grounded && _move.y > 0.1f && Stamina > 1f;
+            if (Exhausted && Stamina >= exhaustRecover) Exhausted = false;
+            float altitudeCost = 1f + Mathf.Max(0f, transform.position.y - thinAirHeight) / 10f * thinAirCostPer10m;
+            Boosting = control && !Exhausted && InputReader.Boost && !Grounded && _move.y > 0.1f && Stamina > 1f;
 
             // ---- Горизонталь: вперёд/назад
             float maxSpeed = (Grounded ? groundSpeed : flySpeed) * speedMult * (Boosting ? boostMultiplier : 1f) / (1f + cargo * 0.12f);
-            float target = _move.y * maxSpeed;
-            if (_move.y < 0f) target *= 0.5f;
+            float throttle = control ? _move.y : 0f;
+            float target = throttle * maxSpeed;
+            if (throttle < 0f) target *= 0.5f;
             float accel = acceleration / (1f + cargo * 0.25f);
-            if (Mathf.Abs(_move.y) < 0.01f)
+            if (Mathf.Abs(throttle) < 0.01f)
             {
                 // без ввода: в воздухе птица по инерции планирует, на земле быстро тормозит
                 target = Grounded ? 0f : vf * 0.985f;
@@ -163,12 +178,12 @@ namespace BirdChaos
             {
                 vy = Mathf.Max(vy - fallGravity * dt, maxFall);
             }
-            else if (flapHeld && Stamina > 0.5f)
+            else if (flapHeld && !Exhausted && Stamina > 0.5f)
             {
                 if (Grounded && !_wasFlapHeld) vy = Mathf.Max(vy, takeoffImpulse / cargoFactor);
                 float climbCap = maxClimb / cargoFactor;
                 vy = Mathf.Min(vy + flapAcceleration / cargoFactor * dt, climbCap);
-                Stamina -= flapCost * dt;
+                Stamina -= flapCost * (Grounded ? 1f : altitudeCost) * dt;
                 Flapping = true;
             }
             else if (descend && !Grounded)
@@ -190,13 +205,19 @@ namespace BirdChaos
 
             if (transform.position.y > ceiling && vy > 0f) vy = 0f;
 
-            if (Boosting) Stamina -= boostCost * dt;
+            if (Boosting) Stamina -= boostCost * altitudeCost * dt;
             if (!Flapping && !Boosting)
             {
-                float regen = (Grounded ? regenGround : regenAir) * (Mods != null ? Mods.StaminaRegenMult : 1f);
+                float air = InThinAir ? 0f : regenGlideLow;
+                float regen = (Grounded ? regenGround : air) * (Mods != null ? Mods.StaminaRegenMult : 1f);
                 Stamina += regen * dt;
             }
             Stamina = Mathf.Clamp(Stamina, 0f, maxStamina);
+            if (Stamina <= 0.5f && !Grounded && !Exhausted)
+            {
+                Exhausted = true;
+                HUD.Toast("Выдохлась! Планируй вниз и отдохни");
+            }
 
             Body.SetVel(fwd * vf + right * vr + Vector3.up * vy);
             Body.MoveRotation(rot);
@@ -221,7 +242,7 @@ namespace BirdChaos
         // ---------------------------------------------------------------- Груз
         void TryPickup()
         {
-            Vector3 c = carrySocket != null ? carrySocket.position : transform.position;
+            Vector3 c = transform.TransformPoint(0f, 0.9f, 0.78f); // не от клюва: голова вертится, а дотягиваться птица должна всегда одинаково
             var cols = Physics.OverlapSphere(c, 1.7f, ~0, QueryTriggerInteraction.Collide);
             Pickup best = null;
             float bestD = float.MaxValue;
@@ -236,6 +257,7 @@ namespace BirdChaos
             {
                 Carried = best;
                 best.Attach(this);
+                if (visual != null) visual.Screech(0.5f);
             }
             else
             {
@@ -262,7 +284,7 @@ namespace BirdChaos
         // ---------------------------------------------------------------- Урон / оглушение
         public void Stun(float duration, string text, Vector3 knockback = default)
         {
-            if (Stunned) return;
+            if (Stunned || ControlsLocked || Body.isKinematic || (GameFlow.Instance != null && !GameFlow.Instance.IsPlaying)) return;
             _stunnedUntil = Time.time + duration;
             DropCargo(false);
             if (knockback != Vector3.zero) Body.SetVel(knockback);
@@ -275,16 +297,24 @@ namespace BirdChaos
         public void Teleport(Vector3 pos, float yaw)
         {
             Body.position = pos;
-            transform.position = pos;
+            Body.rotation = Quaternion.Euler(0, yaw, 0);
+            transform.SetPositionAndRotation(pos, Body.rotation);
+            _move = Vector2.zero;
+            _wasFlapHeld = false;
+            Flapping = false;
+            Boosting = false;
+            TurnRate = 0f;
             _yaw = yaw;
             _yawLastFrame = yaw;
             Body.SetVel(Vector3.zero);
             Stamina = maxStamina;
+            Exhausted = false;
             _stunnedUntil = 0f;
         }
 
         void OnCollisionEnter(Collision c)
         {
+            if (ControlsLocked || (GameFlow.Instance != null && !GameFlow.Instance.IsPlaying)) return;
             float speed = c.relativeVelocity.magnitude;
             Vector3 point = c.contactCount > 0 ? c.GetContact(0).point : transform.position;
             Vector3 normal = c.contactCount > 0 ? c.GetContact(0).normal : Vector3.up;

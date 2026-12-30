@@ -1,338 +1,291 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.UIElements;
 
 namespace BirdChaos
 {
     /// <summary>
-    /// МОДУЛЬ «ПРОСТОЙ UI». HUD на IMGUI (работает без настройки Canvas/EventSystem):
-    /// счётчики ОХ, полоса Уровня Угрозы, таймер, задание, выносливость, прогресс эвакуации,
-    /// всплывающие «+10 ОХ» над объектами, лента событий, крупные сообщения, экран старта и паузы.
+    /// Интерфейс игры на UI Toolkit. Этот файл — экран во время полёта: карта с выносливостью, звёзды розыска,
+    /// очки, таймер, задание с картинкой, подсказки по ситуации. Меню, брифинг, итоги и магазин — в HUD.Menus.cs.
+    /// Другие системы пользуются только статическими методами Popup, Feed, Big и Toast.
     /// </summary>
-    public class HUD : MonoBehaviour
+    public partial class HUD : MonoBehaviour
     {
+        public const string PanelResource = "BirdChaosUI";
         public static HUD Instance { get; private set; }
 
-        class WorldPopup { public Vector3 pos; public string text; public Color color; public float t; }
-        class Msg { public string text; public Color color; public float t; }
+        class Pop { public Vector3 pos; public Label l; public float t; public float x; }
 
-        readonly List<WorldPopup> _popups = new List<WorldPopup>();
-        readonly List<Msg> _feed = new List<Msg>();
-        Msg _big;
-        Msg _toast;
-        bool _showHelp = true;
+        VisualElement _root, _game, _screen, _vignette, _questCard, _questImg, _perks, _prompt, _bigBox, _feed, _evac, _edge;
+        Label _questTitle, _questSub, _timer, _chaos, _wallet, _heatName, _toast, _bigTitle, _bigSub, _promptText, _evacText;
+        VisualElement _timerBox, _promptKey, _toastBox;
+        Icon _questCheck; Ring _evacRing, _cryRing;
+        readonly Icon[] _stars = new Icon[4];
+        Minimap _map;
+        readonly List<Pop> _pops = new List<Pop>();
+        float _bigT = 9f, _bigLen = 3f, _toastT = 9f, _heatT, _chaosShown, _hintT;
+        int _level = 1, _chaosTarget, _hint, _shownSec = -1, _perkCount = -1; bool _questWas, _carryWas; string _promptWas;
 
-        GUIStyle _label, _labelBig, _labelHuge, _labelSmall, _popupStyle, _panel, _button, _center;
-        float _scale = 1f;
+        void Awake()
+        {
+            Instance = this;
+            var go = new GameObject("UI"); go.transform.SetParent(transform, false); go.SetActive(false);
+            var doc = go.AddComponent<UIDocument>();
+            doc.panelSettings = Resources.Load<PanelSettings>(PanelResource);
+            if (doc.panelSettings == null) { Debug.LogError("[BirdChaos] Нет Resources/BirdChaosUI.asset: пересобери сцену через меню Bird Chaos."); return; }
+            go.SetActive(true);
+            _root = doc.rootVisualElement; _root.style.flexGrow = 1; _root.pickingMode = PickingMode.Ignore;
+            BuildGame();
+            _screen = Ui.Fill(Ui.Box(_root, "screen"));
+        }
 
-        void Awake() { Instance = this; }
+        void OnDestroy() { if (Instance == this) Instance = null; }
 
-        // ------------------------------------------------------------------ Статический API
+        // ------------------------------------------------------------------ сообщения от других систем
         public static void Popup(Vector3 worldPos, string text, PC color)
         {
-            if (Instance == null) return;
-            Instance._popups.Add(new WorldPopup { pos = worldPos, text = text, color = Palette.Get(color), t = 0f });
-            if (Instance._popups.Count > 40) Instance._popups.RemoveAt(0);
+            var h = Instance; if (h == null || h._game == null) return;
+            bool score = text.EndsWith(" ОХ"); if (score) text = text.Substring(0, text.Length - 3);
+            var l = Ui.Shadow(Ui.Abs(Ui.Text(h._game, text, score ? 44 : 32, Ui.Of(color), true, TextAnchor.MiddleCenter)), .9f);
+            Ui.Size(l, 340, 60); h._game.Insert(0, l); Ui.Pop(l, 1.7f, 320);
+            h._pops.Add(new Pop { pos = worldPos, l = l, x = Random.Range(-18f, 18f) });
+            if (h._pops.Count > 24) { h._pops[0].l.RemoveFromHierarchy(); h._pops.RemoveAt(0); }
         }
 
         public static void Feed(string text)
         {
-            if (Instance == null) return;
-            Instance._feed.Insert(0, new Msg { text = text, color = Color.white, t = 0f });
-            if (Instance._feed.Count > 6) Instance._feed.RemoveAt(Instance._feed.Count - 1);
+            var h = Instance; if (h == null || h._feed == null) return;
+            int i = text.LastIndexOf('+');
+            var r = Ui.Row(null); r.style.justifyContent = Justify.FlexEnd; r.style.marginBottom = 5;
+            Ui.Shadow(Ui.Text(r, i > 0 ? text.Substring(0, i).Trim() : text, 23, Ui.Paper, false));
+            if (i > 0) { var n = Ui.Shadow(Ui.Text(r, text.Substring(i), 25, Ui.Yellow)); n.style.marginLeft = 12; }
+            h._feed.Insert(0, r);
+            r.experimental.animation.Start(0f, 1f, 180, (e, v) => { e.style.opacity = v; e.style.translate = new Translate((1 - v) * 60, 0); });
+            r.schedule.Execute(() => r.experimental.animation.Start(1f, 0f, 400, (e, v) => e.style.opacity = v).OnCompleted(r.RemoveFromHierarchy)).StartingIn(3600);
+            while (h._feed.childCount > 4) h._feed.RemoveAt(h._feed.childCount - 1);
         }
 
+        /// <summary>Крупное событие. Первая строка — заголовок, остальные — пояснение.</summary>
         public static void Big(string text, PC color = PC.Yellow)
         {
-            if (Instance == null) return;
-            Instance._big = new Msg { text = text, color = Palette.Get(color), t = 0f };
+            var h = Instance; if (h == null || h._bigBox == null) return;
+            int i = text.IndexOf('\n');
+            h._bigTitle.text = i < 0 ? text : text.Substring(0, i); h._bigSub.text = i < 0 ? "" : text.Substring(i + 1);
+            h._bigTitle.style.color = Ui.Of(color); h._bigTitle.style.fontSize = h._bigTitle.text.Length > 20 ? 62 : 92;
+            h._bigT = 0f; h._bigLen = i < 0 ? 2.2f : 3.4f; Ui.Pop(h._bigBox, 1.5f, 300);
         }
 
         public static void Toast(string text)
         {
-            if (Instance == null) return;
-            Instance._toast = new Msg { text = text, color = Color.white, t = 0f };
+            var h = Instance; if (h == null || h._toast == null) return;
+            h._toast.text = text; h._toastT = 0f; Ui.Pop(h._toastBox, 1.12f, 180);
         }
 
+        // ------------------------------------------------------------------ построение
+        void BuildGame()
+        {
+            _game = Ui.Fill(Ui.Box(_root, "game"));
+            _vignette = Ui.Fill(Ui.Box(_game)); _vignette.style.backgroundImage = VignetteTex(); _vignette.style.unityBackgroundImageTintColor = new Color(0, 0, 0, .5f);
+
+            // задание: картинка + одна строка
+            _questCard = Ui.Abs(Ui.Row(_game), 40, 34);
+            var disc = Ui.Border(Ui.Round(Ui.Size(Ui.Box(_questCard), 104, 104), 52), 4, Ui.Yellow);
+            disc.style.backgroundColor = Ui.A(Ui.Ink, .78f); disc.style.alignItems = Align.Center; disc.style.justifyContent = Justify.Center; disc.style.marginRight = 18;
+            _questImg = Ui.Size(Ui.Box(disc), 92, 92); _questImg.style.backgroundSize = new BackgroundSize(BackgroundSizeType.Contain);
+            _questCheck = Ui.Size(new Icon(IconKind.Home, Ui.Mint), 54, 54); disc.Add(_questCheck);
+            var qt = Ui.Box(_questCard);
+            _questTitle = Ui.Shadow(Ui.Text(qt, "", 36, Ui.Paper)); _questSub = Ui.Shadow(Ui.Text(qt, "", 22, Ui.Dim, false)); _questSub.style.marginTop = 2;
+
+            // таймер
+            var top = Ui.Abs(Ui.Box(_game), 0, 30, 0); top.style.alignItems = Align.Center;
+            _timerBox = Ui.Pad(Ui.Round(Ui.Row(top), 26), 24, 0); _timerBox.style.height = 54; _timerBox.style.backgroundColor = Ui.A(Ui.Ink, .62f);
+            var ci = Ui.Size(new Icon(IconKind.Clock, Ui.Paper), 26, 26); ci.style.marginRight = 12; _timerBox.Add(ci);
+            _timer = Ui.Text(_timerBox, "4:00", 32, Ui.Paper); _timer.style.minWidth = 74;
+
+            // звёзды розыска и очки
+            var tr = Ui.Abs(Ui.Box(_game), float.NaN, 30, 40); tr.style.alignItems = Align.FlexEnd;
+            var sr = Ui.Row(tr);
+            for (int i = 0; i < 4; i++) { _stars[i] = Ui.Size(new Icon(IconKind.Star, Ui.Yellow) { Fill01 = 0, Empty = new Color(.05f, .08f, .13f, .62f) }, 56, 56); _stars[i].style.marginLeft = 2; sr.Add(_stars[i]); }
+            _heatName = Ui.Shadow(Ui.Text(tr, "", 24, Ui.Yellow)); _heatName.style.opacity = 0; _heatName.style.height = 32;
+            var cr = Ui.Row(tr); var fi = Ui.Size(new Icon(IconKind.Feather, Ui.Yellow), 42, 42); fi.style.marginRight = 10; cr.Add(fi);
+            _chaos = Ui.Shadow(Ui.Text(cr, "0", 62, Ui.Paper));
+            _wallet = Ui.Shadow(Ui.Text(tr, "", 22, Ui.Dim, false));
+            _feed = Ui.Box(tr); _feed.style.marginTop = 22; _feed.style.alignItems = Align.FlexEnd;
+
+            // карта и модификаторы
+            _map = Ui.Abs(new Minimap(), 26, float.NaN, float.NaN, 22); _game.Add(_map);
+            _perks = Ui.Abs(Ui.Row(_game, Align.FlexEnd), 318, float.NaN, float.NaN, 40);
+
+            // подсказка действия, эвакуация, сообщения
+            var bot = Ui.Abs(Ui.Box(_game), 0, float.NaN, 0, 74); bot.style.alignItems = Align.Center;
+            _evac = Ui.Box(bot); _evac.style.alignItems = Align.Center; _evac.style.marginBottom = 26;
+            _evacRing = Ui.Size(new Ring { Width = 15, From = -90, Fg = Ui.Mint }, 150, 150); _evac.Add(_evacRing);
+            var hi = Ui.Size(Ui.Abs(new Icon(IconKind.Home, Ui.Mint), 46, 44), 58, 58); _evacRing.Add(hi);
+            _evacText = Ui.Shadow(Ui.Text(_evac, "Не улетай!", 32, Ui.Mint)); _evacText.style.marginTop = 8;
+            _toastBox = Ui.Pad(Ui.Round(Ui.Box(bot), 18), 26, 11); _toastBox.style.backgroundColor = Ui.A(Ui.Ink, .8f); _toastBox.style.marginBottom = 16; _toast = Ui.Text(_toastBox, "", 25, Ui.Paper, false);
+            _prompt = Ui.Row(bot); _prompt.style.height = 54; _promptKey = Ui.Row(_prompt); _promptText = Ui.Shadow(Ui.Text(_prompt, "", 31, Ui.Paper), .95f);
+
+            _bigBox = Ui.Abs(Ui.Box(_game), 0, 210, 0); _bigBox.style.alignItems = Align.Center;
+            _bigTitle = Ui.Shadow(Ui.Text(_bigBox, "", 92, Ui.Yellow, true, TextAnchor.MiddleCenter), .9f); _bigTitle.style.rotate = new Rotate(-2.5f);
+            _bigSub = Ui.Shadow(Ui.Text(_bigBox, "", 32, Ui.Paper, false, TextAnchor.MiddleCenter), .95f); _bigSub.style.marginTop = 4;
+
+            _edge = Ui.Size(Ui.Abs(new Icon(IconKind.Arrow, Ui.Yellow)), 46, 46); _game.Add(_edge);
+        }
+
+        // ------------------------------------------------------------------ обновление
         void Update()
         {
-            float dt = Time.unscaledDeltaTime;
-            for (int i = _popups.Count - 1; i >= 0; i--)
+            if (_root == null) return;
+            if (_displayDeadline > 0f && Time.realtimeSinceStartup >= _displayDeadline) RevertDisplay();
+            var flow = GameFlow.Instance; if (flow == null) return;
+            UpdateScreens(flow);
+            bool play = !HasMenuPanel && (flow.State == FlowState.Playing || flow.State == FlowState.Caught);
+            Ui.Show(_game, play);
+            if (play && BirdController.Instance != null) Tick(flow, ChaosManager.Instance, BirdController.Instance, Time.unscaledDeltaTime);
+        }
+
+        void Tick(GameFlow flow, ChaosManager chaos, BirdController bird, float dt)
+        {
+            // задание
+            bool carry = bird.Carried != null && bird.Carried == flow.QuestItem;
+            if (flow.QuestItem != null && _questImg.style.backgroundImage.value.texture == null) _questImg.style.backgroundImage = FoodIcon.Get(flow.QuestItem);
+            string name = flow.QuestItem != null ? flow.QuestItem.displayName.ToLower() : "";
+            _questTitle.text = flow.QuestDone ? "Домой, в кормушку" : flow.QuestItem == null ? "Набери 40 очков" : carry ? "Неси в кормушку" : "Укради: " + name;
+            _questSub.text = flow.QuestDone ? "или пошкодь ещё, если не страшно" : carry ? "добыча тяжёлая, лети ниже" : "жёлтый ромб на карте";
+            if (carry && bird.CargoMass < 2f) _questSub.text = "дом отмечен на карте";
+            Ui.Show(_questImg, !flow.QuestDone); Ui.Show(_questCheck, flow.QuestDone);
+            if (_questWas != flow.QuestDone || _carryWas != carry) { _questWas = flow.QuestDone; _carryWas = carry; Ui.Pop(_questCard, 1.15f); }
+
+            // таймер
+            int sec = Mathf.CeilToInt(flow.TimeLeft);
+            if (sec != _shownSec)
             {
-                _popups[i].t += dt;
-                _popups[i].pos += Vector3.up * dt * 1.2f;
-                if (_popups[i].t > 1.4f) _popups.RemoveAt(i);
-            }
-            foreach (var f in _feed) f.t += dt;
-            _feed.RemoveAll(f => f.t > 6f);
-            if (_big != null) { _big.t += dt; if (_big.t > 3f) _big = null; }
-            if (_toast != null) { _toast.t += dt; if (_toast.t > 2f) _toast = null; }
-            if (InputReader.HelpPressed) _showHelp = !_showHelp;
-        }
-
-        // ------------------------------------------------------------------ Отрисовка
-        void InitStyles()
-        {
-            if (_label != null) return;
-            _label = new GUIStyle(GUI.skin.label) { fontSize = 22, fontStyle = FontStyle.Bold, richText = true };
-            _label.normal.textColor = Color.white;
-            _labelSmall = new GUIStyle(_label) { fontSize = 17, fontStyle = FontStyle.Normal };
-            _labelBig = new GUIStyle(_label) { fontSize = 30 };
-            _labelHuge = new GUIStyle(_label) { fontSize = 46, alignment = TextAnchor.MiddleCenter, wordWrap = true };
-            _center = new GUIStyle(_label) { alignment = TextAnchor.MiddleCenter, wordWrap = true };
-            _popupStyle = new GUIStyle(_label) { fontSize = 24, alignment = TextAnchor.MiddleCenter };
-            _panel = new GUIStyle(GUI.skin.box);
-            _button = new GUIStyle(GUI.skin.button) { fontSize = 22, fontStyle = FontStyle.Bold };
-        }
-
-        public GUIStyle ButtonStyle { get { InitStyles(); return _button; } }
-        public GUIStyle LabelStyle { get { InitStyles(); return _label; } }
-        public GUIStyle SmallStyle { get { InitStyles(); return _labelSmall; } }
-        public GUIStyle BigStyle { get { InitStyles(); return _labelBig; } }
-        public GUIStyle CenterStyle { get { InitStyles(); return _center; } }
-        public float Scale => _scale;
-
-        public static void Rect(Rect r, Color c)
-        {
-            var old = GUI.color;
-            GUI.color = c;
-            GUI.DrawTexture(r, Texture2D.whiteTexture);
-            GUI.color = old;
-        }
-
-        public static void Shadowed(Rect r, string text, GUIStyle style, Color color)
-        {
-            var old = style.normal.textColor;
-            style.normal.textColor = new Color(0, 0, 0, color.a * 0.75f);
-            GUI.Label(new Rect(r.x + 2, r.y + 2, r.width, r.height), text, style);
-            style.normal.textColor = color;
-            GUI.Label(r, text, style);
-            style.normal.textColor = old;
-        }
-
-        void OnGUI()
-        {
-            InitStyles();
-            _scale = Screen.height / 1080f;
-            GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(_scale, _scale, 1f));
-            float W = Screen.width / _scale, H = 1080f;
-
-            var flow = GameFlow.Instance;
-            var chaos = ChaosManager.Instance;
-            var bird = BirdController.Instance;
-
-            DrawPopups();
-
-            if (flow != null && (flow.State == FlowState.Playing || flow.State == FlowState.Caught || flow.State == FlowState.Paused))
-            {
-                DrawTopLeft(flow, chaos);
-                DrawHeat(W, chaos);
-                DrawQuest(W, flow, bird);
-                DrawBottom(W, H, bird);
-                DrawFeed(W);
-                if (_showHelp) DrawHelp(H);
+                _shownSec = sec; _timer.text = $"{sec / 60}:{sec % 60:00}";
+                bool hot = sec <= 30; _timerBox.style.backgroundColor = hot ? Ui.A(Ui.Coral, .92f) : Ui.A(Ui.Ink, .62f); if (hot) Ui.Pop(_timerBox, 1.14f, 220);
             }
 
-            if (_big != null && flow != null && (flow.State == FlowState.Playing || flow.State == FlowState.Caught))
+            // звёзды: уровень — целые, следующая наполняется
+            if (chaos != null)
             {
-                float a = Mathf.Clamp01(3f - _big.t);
-                float pop = 1f + Mathf.Max(0f, 0.25f - _big.t) * 1.2f;
-                var c = _big.color; c.a = a;
-                var m = GUI.matrix;
-                GUIUtility.ScaleAroundPivot(Vector2.one * pop, new Vector2(Screen.width / 2f, Screen.height * 0.3f));
-                Shadowed(new Rect(W / 2 - 600, 230, 1200, 160), _big.text, _labelHuge, c);
-                GUI.matrix = m;
+                bool chased = false; foreach (var n in NPCAgent.All) if (n != null && n.IsChasing) { chased = true; break; }
+                Color sc = chaos.HeatLevel >= 4 ? Ui.Coral : chaos.HeatLevel == 3 ? Ui.Orange : Ui.Yellow;
+                float blink = chased ? .55f + .45f * Mathf.Sin(Time.unscaledTime * 9f) : 1f;
+                for (int i = 0; i < 4; i++)
+                {
+                    bool full = i < chaos.HeatLevel; _stars[i].Set(full ? sc : Ui.A(Ui.Paper, .5f));
+                    _stars[i].SetFill(full ? 1f : i == chaos.HeatLevel ? chaos.LevelProgress : 0f); _stars[i].style.opacity = full ? .35f + .65f * blink : 1f;
+                }
+                if (chaos.HeatLevel != _level)
+                {
+                    if (chaos.HeatLevel > _level) for (int i = _level; i < chaos.HeatLevel; i++) Ui.Pop(_stars[i], 2.3f, 420);
+                    _level = chaos.HeatLevel; _heatName.text = ChaosManager.LevelName(_level); _heatName.style.color = sc; _heatT = 5f;
+                }
+                _heatT -= dt; _heatName.style.opacity = Mathf.Clamp01(_heatT);
+                if (chaos.RoundChaos != _chaosTarget) { if (chaos.RoundChaos > _chaosTarget) Ui.Pop(_chaos, 1.4f); _chaosTarget = chaos.RoundChaos; }
+                _chaosShown = Mathf.MoveTowards(_chaosShown, _chaosTarget, dt * Mathf.Max(20f, Mathf.Abs(_chaosTarget - _chaosShown) * 6f));
+                _chaos.text = Mathf.RoundToInt(_chaosShown).ToString();
+                _wallet.text = RunData.Wallet > 0 ? "в копилке " + RunData.Wallet : _chaosTarget > 0 ? "донеси до кормушки" : "";
             }
 
-            if (flow != null && flow.State == FlowState.Intro) DrawIntro(W, H, flow);
-            if (flow != null && flow.State == FlowState.Paused) DrawPause(W, H, flow);
-        }
+            float yaw = CameraFollow.Instance != null ? CameraFollow.Instance.transform.eulerAngles.y : bird.Yaw;
+            _map.Tick(bird, flow, yaw, dt);
+            Perks();
+            Prompt(flow, bird, dt);
+            Edge(flow, bird, carry);
 
-        void DrawPopups()
-        {
+            var ev = EvacuationManager.Instance; bool leaving = ev != null && ev.BirdInZone && flow.QuestDone && flow.IsPlaying;
+            Ui.Show(_evac, leaving); if (leaving) _evacRing.Set(ev.Progress, Ui.Mint);
+
+            _toastT += dt; Ui.Show(_toastBox, _toastT < 2.2f); _toastBox.style.opacity = Mathf.Clamp01((2.2f - _toastT) * 4f);
+            _bigT += dt; Ui.Show(_bigBox, _bigT < _bigLen); _bigBox.style.opacity = Mathf.Clamp01((_bigLen - _bigT) * 3f);
+            Color v = flow.State == FlowState.Caught ? Ui.A(Ui.Coral, .95f) : bird.Exhausted ? Ui.A(Ui.Coral, .45f) : new Color(0, 0, 0, .5f);
+            _vignette.style.unityBackgroundImageTintColor = Color.Lerp(_vignette.resolvedStyle.unityBackgroundImageTintColor, v, 1f - Mathf.Exp(-8f * dt));
+
+            // очки, вылетающие из предметов
             var cam = Camera.main;
-            if (cam == null) return;
-            foreach (var p in _popups)
+            for (int i = _pops.Count - 1; i >= 0; i--)
             {
-                Vector3 sp = cam.WorldToScreenPoint(p.pos);
-                if (sp.z < 0) continue;
-                float x = sp.x / _scale, y = (Screen.height - sp.y) / _scale;
-                var c = p.color; c.a = Mathf.Clamp01(1.4f - p.t);
-                Shadowed(new Rect(x - 150, y - 20, 300, 40), p.text, _popupStyle, c);
+                var p = _pops[i]; p.t += dt;
+                if (p.t > 1.3f || cam == null) { p.l.RemoveFromHierarchy(); _pops.RemoveAt(i); continue; }
+                Vector3 w = p.pos + Vector3.up * (1.6f * (1f - Mathf.Pow(1f - p.t / 1.3f, 3f)));
+                bool vis = cam.WorldToViewportPoint(w).z > 0; Ui.Show(p.l, vis); if (!vis) continue;
+                Vector2 s = RuntimePanelUtils.CameraTransformWorldToPanel(_root.panel, w, cam);
+                p.l.style.left = s.x - 170 + p.x; p.l.style.top = s.y - 30; p.l.style.opacity = Mathf.Clamp01((1.3f - p.t) * 3f);
             }
         }
 
-        void DrawTopLeft(GameFlow flow, ChaosManager chaos)
+        void Perks()
         {
-            Rect(new Rect(20, 20, 360, 150), new Color(0, 0, 0, 0.45f));
-            int m = Mathf.FloorToInt(flow.TimeLeft / 60f), s = Mathf.FloorToInt(flow.TimeLeft % 60f);
-            Color timeCol = flow.TimeLeft < 30f && Mathf.Repeat(Time.unscaledTime, 1f) < 0.5f ? Palette.Get(PC.Red) : Color.white;
-            Shadowed(new Rect(36, 28, 340, 34), $"Раунд {RunData.Round}", _label, Color.white);
-            Shadowed(new Rect(220, 28, 150, 34), $"{m}:{s:00}", _labelBig, timeCol);
-            Shadowed(new Rect(36, 70, 340, 30), $"Кошелёк: {RunData.Wallet} ОХ", _label, Palette.Get(PC.Gold));
-            int unb = chaos != null ? chaos.RoundChaos : 0;
-            Shadowed(new Rect(36, 104, 340, 30), $"В зобу: {unb} ОХ", _label, Palette.Get(PC.Yellow));
-            Shadowed(new Rect(36, 134, 340, 26), "не сохранено, пока не эвакуируешься", _labelSmall, new Color(1, 1, 1, 0.7f));
-        }
-
-        void DrawHeat(float W, ChaosManager chaos)
-        {
-            if (chaos == null) return;
-            float w = 560, x = W / 2 - w / 2, y = 22;
-            Rect(new Rect(x - 10, y - 6, w + 20, 96), new Color(0, 0, 0, 0.45f));
-            Shadowed(new Rect(x, y, w, 30), $"УРОВЕНЬ УГРОЗЫ {chaos.HeatLevel}: {ChaosManager.LevelName(chaos.HeatLevel)}", _label, Palette.Get(ChaosManager.LevelColor(chaos.HeatLevel)));
-            float segW = (w - 18) / 4f;
-            for (int i = 1; i <= 4; i++)
+            var me = ModifierEffectHandler.Instance;
+            if (_perkCount != RunData.Owned.Count)
             {
-                Rect r = new Rect(x + (i - 1) * (segW + 6), y + 38, segW, 22);
-                Color baseC = Palette.Get(ChaosManager.LevelColor(i));
-                Rect(r, new Color(baseC.r * 0.3f, baseC.g * 0.3f, baseC.b * 0.3f, 0.9f));
-                float fill = i < chaos.HeatLevel ? 1f : (i == chaos.HeatLevel ? (i == 4 ? 1f : chaos.LevelProgress) : 0f);
-                if (fill > 0f) Rect(new Rect(r.x, r.y, r.width * fill, r.height), baseC);
-                Shadowed(new Rect(r.x, r.y + 22, r.width, 24), ShortName(i), _labelSmall, new Color(1, 1, 1, i <= chaos.HeatLevel ? 1f : 0.5f));
-            }
-        }
-
-        static string ShortName(int i)
-        {
-            switch (i) { case 1: return "1 прохожие"; case 2: return "2 дворники"; case 3: return "3 охрана"; default: return "4 спецназ"; }
-        }
-
-        void DrawQuest(float W, GameFlow flow, BirdController bird)
-        {
-            float w = 430, x = W - w - 20;
-            Rect(new Rect(x, 20, w, 190), new Color(0, 0, 0, 0.45f));
-            Shadowed(new Rect(x + 14, 26, w - 20, 30), flow.QuestDone ? "ЗАДАНИЕ ВЫПОЛНЕНО" : "ЗАДАНИЕ:", _label,
-                flow.QuestDone ? Palette.Get(PC.Green) : Palette.Get(PC.Yellow));
-            var wrap = new GUIStyle(_labelSmall) { wordWrap = true };
-            string q = flow.QuestDone ? "Лети в кормушку и посиди там, чтобы эвакуироваться. Или рискни и пошкодь ещё!" : flow.QuestText;
-            Shadowed(new Rect(x + 14, 58, w - 24, 50), q, wrap, Color.white);
-
-            float y = 112;
-            if (bird != null)
-            {
-                if (flow.QuestItem != null && !flow.QuestDone)
-                {
-                    float d = Vector3.Distance(bird.transform.position, flow.QuestItem.transform.position);
-                    Shadowed(new Rect(x + 14, y, w, 26), $"До цели: {d:0} м", _labelSmall, Palette.Get(PC.Yellow)); y += 24;
-                }
-                var evac = EvacuationManager.Instance;
-                if (evac != null && evac.feeder != null)
-                {
-                    float d = Vector3.Distance(bird.transform.position, evac.feeder.position);
-                    Shadowed(new Rect(x + 14, y, w, 26), $"До кормушки: {d:0} м", _labelSmall, Palette.Get(PC.SkyBlue)); y += 24;
-                }
-                string cargo = bird.Carried != null ? $"В клюве: {bird.Carried.displayName} ({bird.Carried.mass:0.#} кг)" : "В клюве: пусто";
-                Shadowed(new Rect(x + 14, y, w, 26), cargo, _labelSmall, Color.white);
-            }
-
-            // Перки
-            if (RunData.Owned.Count > 0)
-            {
-                float py = 220;
-                Rect(new Rect(x, py, w, 30 + 24 * RunData.Owned.Count), new Color(0, 0, 0, 0.35f));
-                Shadowed(new Rect(x + 14, py + 4, w, 26), "Модификаторы:", _labelSmall, Palette.Get(PC.Lavender));
-                int i = 0;
+                _perkCount = RunData.Owned.Count; _perks.Clear(); _cryRing = null;
                 foreach (var id in RunData.Owned)
                 {
-                    var info = Modifiers.Get(id);
-                    string extra = "";
-                    if (id == ModifierId.BattleCry && ModifierEffectHandler.Instance != null)
-                        extra = ModifierEffectHandler.Instance.CryCooldownLeft > 0 ? $"  ({ModifierEffectHandler.Instance.CryCooldownLeft:0} с)" : "  (готов)";
-                    Shadowed(new Rect(x + 24, py + 28 + i * 24, w, 26), "• " + info.title + extra, _labelSmall, Palette.Get(info.color));
-                    i++;
+                    var c = Ui.Round(Ui.Size(Ui.Box(_perks), 60, 60), 30); c.style.backgroundColor = Ui.A(Ui.Ink, .72f); c.style.marginRight = 12; c.style.alignItems = Align.Center; c.style.justifyContent = Justify.Center;
+                    c.Add(Ui.Size(new Icon(PerkIcon(id), PerkColor(id)), 32, 32));
+                    if (id == ModifierId.BattleCry)
+                    {
+                        _cryRing = Ui.Size(Ui.Abs(new Ring { Width = 5, From = -90 }, 0, 0), 60, 60); c.Add(_cryRing);
+                        var k = Ui.Abs(Ui.Key(c, "Q", 26), 38, 38); k.style.marginRight = 0;
+                    }
                 }
             }
+            if (_cryRing != null && me != null) { float r = 1f - me.CryCooldownLeft / Mathf.Max(.1f, me.cryCooldown); _cryRing.Set(r, r >= 1f ? Ui.Coral : Ui.Dim); }
         }
 
-        void DrawBottom(float W, float H, BirdController bird)
+        // Обучение без стены текста: показываем одну клавишу и убираем, как только игрок её применил
+        void Prompt(GameFlow flow, BirdController bird, float dt)
         {
-            if (bird != null)
+            string key = null, text = null;
+            if (flow.IsPlaying && !bird.Stunned)
             {
-                float w = 300, x = 20, y = H - 60;
-                Rect(new Rect(x, y, w, 26), new Color(0, 0, 0, 0.5f));
-                float f = bird.Stamina / bird.maxStamina;
-                Rect(new Rect(x + 3, y + 3, (w - 6) * f, 20), f < 0.25f ? Palette.Get(PC.Red) : Palette.Get(PC.SkyBlue));
-                Shadowed(new Rect(x, y - 30, w, 28), "Выносливость", _labelSmall, Color.white);
-            }
-
-            var evac = EvacuationManager.Instance;
-            var flow = GameFlow.Instance;
-            if (evac != null && evac.BirdInZone && flow != null && flow.IsPlaying)
-            {
-                float w = 560, x = W / 2 - w / 2, y = H - 190;
-                Rect(new Rect(x - 10, y - 44, w + 20, 90), new Color(0, 0, 0, 0.5f));
-                if (flow.QuestDone)
+                Pickup near = null; float best = 1.7f * 1.7f; Vector3 c = bird.transform.TransformPoint(0f, .9f, .78f);
+                if (bird.Carried == null) foreach (var p in Pickup.All) { if (p.IsHeld || p.IsDeposited) continue; float d = (p.transform.position - c).sqrMagnitude; if (d < best) { best = d; near = p; } }
+                if (near != null) { key = "E"; text = near.displayName; }
+                else if (RunData.Round == 1 && !flow.QuestDone)
                 {
-                    Shadowed(new Rect(x, y - 40, w, 34), "ЭВАКУАЦИЯ...", _label, Palette.Get(PC.Green));
-                    Rect(new Rect(x, y, w, 28), new Color(0.1f, 0.2f, 0.1f, 0.9f));
-                    Rect(new Rect(x, y, w * evac.Progress, 28), Palette.Get(PC.Green));
+                    _hintT += dt;
+                    if (_hint == 0) { key = "Пробел"; text = "взлететь"; if (!bird.Grounded && bird.transform.position.y > 1.5f) Next(); }
+                    else if (_hint == 1) { key = "W"; text = "вперёд, поворот мышью"; if (new Vector2(bird.Velocity.x, bird.Velocity.z).magnitude > 6f && _hintT > 1.5f) Next(); }
+                    else if (_hint == 2) { key = "Shift"; text = "рывок"; if (bird.Boosting || _hintT > 9f) Next(); }
+                    else if (_hint == 3) { key = "F"; text = "сбросить помёт"; if (InputReader.PoopPressed || _hintT > 9f) Next(); }
                 }
-                else
+            }
+            string now = key + text;
+            if (now == _promptWas) return;
+            _promptWas = now; _promptKey.Clear(); Ui.Show(_prompt, key != null);
+            if (key == null) return;
+            Ui.Key(_promptKey, key, 46); _promptText.text = text; Ui.Pop(_prompt, 1.15f, 180);
+        }
+        void Next() { _hint++; _hintT = 0f; }
+
+        // Стрелка у края экрана, если цель за спиной
+        void Edge(GameFlow flow, BirdController bird, bool carry)
+        {
+            var cam = Camera.main; var ev = EvacuationManager.Instance; Transform t = !flow.QuestDone && !carry && flow.QuestItem != null ? flow.QuestItem.transform : ev != null ? ev.feeder : null;
+            bool on = cam != null && t != null && flow.IsPlaying; float W = _root.layout.width, H = _root.layout.height;
+            if (on)
+            {
+                Vector3 p = cam.WorldToViewportPoint(t.position + Vector3.up); on = p.z < 0 || p.x < .02f || p.x > .98f || p.y < .02f || p.y > .98f;
+                if (on)
                 {
-                    Shadowed(new Rect(x, y - 40, w, 34), "Кормушка: здесь безопасно", _label, Palette.Get(PC.SkyBlue));
-                    Shadowed(new Rect(x, y - 4, w, 30), "Эвакуация откроется после выполнения задания", _labelSmall, Color.white);
+                    Vector3 l = cam.transform.InverseTransformPoint(t.position); Vector2 d = new Vector2(l.x, -l.y); if (l.z < 0) d.y = Mathf.Abs(d.y) + Mathf.Abs(l.z) * .4f; d.Normalize();
+                    float k = Mathf.Min((W * .5f - 70) / Mathf.Max(.01f, Mathf.Abs(d.x)), (H * .5f - 90) / Mathf.Max(.01f, Mathf.Abs(d.y))); Vector2 q = new Vector2(W, H) * .5f + d * k;
+                    if (q.x < 330 && q.y > H - 330) q.y = H - 330; // не заезжать на карту
+                    _edge.style.left = q.x - 23; _edge.style.top = q.y - 23; _edge.style.rotate = new Rotate(Mathf.Atan2(d.x, -d.y) * Mathf.Rad2Deg);
+                    ((Icon)_edge).Set(flow.QuestDone || carry ? Ui.Mint : Ui.Yellow); _edge.style.scale = new Scale(Vector3.one * (1f + .12f * Mathf.Sin(Time.unscaledTime * 6f)));
                 }
             }
-
-            if (_toast != null)
-                Shadowed(new Rect(W / 2 - 400, H - 100, 800, 34), _toast.text, _center, new Color(1, 1, 1, Mathf.Clamp01(2f - _toast.t)));
+            Ui.Show(_edge, on);
         }
 
-        void DrawFeed(float W)
+        static Texture2D _vig;
+        static Texture2D VignetteTex()
         {
-            float x = W - 450, y = 420;
-            for (int i = 0; i < _feed.Count; i++)
-            {
-                var f = _feed[i];
-                var c = Palette.Get(PC.Yellow); c.a = Mathf.Clamp01(6f - f.t);
-                Shadowed(new Rect(x, y + i * 28, 430, 28), f.text, _labelSmall, c);
-            }
-        }
-
-        void DrawHelp(float H)
-        {
-            string t = "<b>W/S</b> вперёд/назад   <b>A/D, мышь</b> поворот   <b>Пробел</b> взмах (вверх)   <b>Ctrl</b> вниз   <b>Shift</b> рывок\n" +
-                       "<b>E</b> схватить/бросить   <b>ЛКМ / F</b> помёт   <b>Q</b> крик (перк)   <b>Колесо</b> камера   <b>Esc</b> пауза   <b>H</b> скрыть подсказку";
-            Rect(new Rect(340, H - 74, 1240, 62), new Color(0, 0, 0, 0.35f));
-            GUI.Label(new Rect(352, H - 72, 1240, 62), t, _labelSmall);
-        }
-
-        void DrawIntro(float W, float H, GameFlow flow)
-        {
-            Rect(new Rect(0, 0, W, H), new Color(0.05f, 0.07f, 0.12f, 0.78f));
-            float w = 1000, x = W / 2 - w / 2;
-            Shadowed(new Rect(x, 110, w, 90), "BIRD CHAOS", new GUIStyle(_labelHuge) { fontSize = 84 }, Palette.Get(PC.Yellow));
-            Shadowed(new Rect(x, 200, w, 40), "Украл, нашкодил, улетел!", _center, Color.white);
-            Shadowed(new Rect(x, 270, w, 44), $"Раунд {RunData.Round}   •   Кошелёк: {RunData.Wallet} ОХ", new GUIStyle(_labelBig) { alignment = TextAnchor.MiddleCenter }, Palette.Get(PC.Gold));
-            Shadowed(new Rect(x, 330, w, 70), "Задание: " + flow.QuestText, _center, Palette.Get(PC.Yellow));
-            string rules =
-                "Пакости приносят Очки Хаоса, но поднимают Уровень Угрозы: прохожие → дворники и бабки → охрана с сачками → дроны спецназа.\n" +
-                "ОХ сохраняются только при эвакуации в кормушку. Поймали — всё несохранённое сгорает.\n" +
-                "Выполнил задание — можно улетать. Или рискнуть ещё ради очков?";
-            Shadowed(new Rect(x, 410, w, 160), rules, new GUIStyle(_center) { fontSize = 20, fontStyle = FontStyle.Normal }, Color.white);
-            if (RunData.Owned.Count > 0)
-            {
-                var names = new List<string>();
-                foreach (var id in RunData.Owned) names.Add(Modifiers.Get(id).title);
-                Shadowed(new Rect(x, 570, w, 40), "Модификаторы: " + string.Join(", ", names), _center, Palette.Get(PC.Lavender));
-            }
-            if (GUI.Button(new Rect(W / 2 - 180, 650, 360, 70), "ВЫЛЕТ! (Пробел)", _button)) flow.BeginRound();
-            DrawHelpCentered(W, H);
-        }
-
-        void DrawHelpCentered(float W, float H)
-        {
-            string t = "W/S — вперёд/назад,  A/D и мышь — поворот,  Пробел — взмах,  Ctrl — вниз,  Shift — рывок\n" +
-                       "E — схватить/бросить,  ЛКМ или F — помёт,  Q — боевой крик (перк),  Esc — пауза,  F5 — новый забег";
-            Shadowed(new Rect(W / 2 - 600, H - 160, 1200, 80), t, new GUIStyle(_center) { fontSize = 19, fontStyle = FontStyle.Normal }, new Color(1, 1, 1, 0.85f));
-        }
-
-        void DrawPause(float W, float H, GameFlow flow)
-        {
-            Rect(new Rect(0, 0, W, H), new Color(0, 0, 0, 0.6f));
-            Shadowed(new Rect(W / 2 - 300, 300, 600, 80), "ПАУЗА", _labelHuge, Color.white);
-            if (GUI.Button(new Rect(W / 2 - 180, 420, 360, 64), "Продолжить (Esc)", _button)) flow.SetState(FlowState.Playing);
-            if (GUI.Button(new Rect(W / 2 - 180, 500, 360, 64), "Новый забег (F5)", _button)) flow.RestartRun();
+            if (_vig != null) return _vig; const int n = 128; _vig = new Texture2D(n, n, TextureFormat.RGBA32, false) { hideFlags = HideFlags.DontSave, wrapMode = TextureWrapMode.Clamp };
+            for (int y = 0; y < n; y++) for (int x = 0; x < n; x++) { float u = x / (n - 1f) * 2 - 1, v = y / (n - 1f) * 2 - 1; float a = Mathf.Clamp01((Mathf.Sqrt(u * u * .8f + v * v) - .55f) / .85f); _vig.SetPixel(x, y, new Color(1, 1, 1, a * a)); }
+            _vig.Apply(); return _vig;
         }
     }
 }

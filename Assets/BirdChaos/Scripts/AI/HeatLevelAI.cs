@@ -23,9 +23,25 @@ namespace BirdChaos
         public float spawnInterval = 0.8f;
         public float minSpawnDistance = 22f;
 
+        [Header("Небо: защита от «отсидки» в высоте")]
+        [Tooltip("Выше этой высоты птицу видно со всего города")]
+        public float skyHeight = 14f;
+        [Tooltip("Сколько секунд подряд выше skyHeight до вылета перехватчика. Главный ограничитель высоты — выносливость, дрон лишь страховка")]
+        public float skyGraceSeconds = 12f;
+        [Tooltip("Как быстро заметность спадает ниже skyHeight (в секундах заметности за секунду)")]
+        public float skyDecayRate = 4f;
+        [Tooltip("Скорость перехватчика. Обычный полёт птицы 11, рывок 17.6")]
+        public float interceptorSpeed = 11f;
+
         public Vector3[] Nodes { get; private set; } = new Vector3[0];
+        /// <summary>Заметность в небе 0..1 (1 = вылетел перехватчик). Можно вывести в HUD.</summary>
+        public float SkyExposure01 => Mathf.Clamp01(_exposure / Mathf.Max(0.1f, skyGraceSeconds));
 
         float _nextSpawn;
+        float _exposure;
+        bool _skyWarned;
+        bool _skyAlarm;
+        float _nextSkySpawn;
         static readonly RaycastHit[] Hits = new RaycastHit[16];
 
         void Awake()
@@ -57,8 +73,26 @@ namespace BirdChaos
 
         void OnHeatChanged(int prev, int lvl)
         {
-            // При резком росте угрозы — сразу «десант» новых врагов
-            if (lvl > prev) _nextSpawn = 0f;
+            _nextSpawn = 0f;
+            if (lvl >= prev) return;
+
+            // Выводим лишних преследователей при снижении угрозы.
+            var remaining = new Dictionary<NPCType, int>();
+            for (int i = NPCAgent.All.Count - 1; i >= 0; i--)
+            {
+                var npc = NPCAgent.All[i];
+                if (npc.type == NPCType.Passerby || npc.skyPatrol) continue;
+                if (!remaining.TryGetValue(npc.type, out int allowance))
+                    allowance = Desired(npc.type, lvl);
+
+                if (allowance > 0) remaining[npc.type] = allowance - 1;
+                else
+                {
+                    remaining[npc.type] = 0;
+                    npc.gameObject.SetActive(false);
+                    Destroy(npc.gameObject);
+                }
+            }
         }
 
         /// <summary>Сколько NPC каждого типа должно быть на данном уровне угрозы.</summary>
@@ -80,6 +114,7 @@ namespace BirdChaos
         {
             var flow = GameFlow.Instance;
             if (flow != null && !flow.IsPlaying) return;
+            UpdateSky(Time.deltaTime);
             if (Time.time < _nextSpawn) return;
             _nextSpawn = Time.time + spawnInterval;
 
@@ -87,6 +122,7 @@ namespace BirdChaos
             var counts = new Dictionary<NPCType, int>();
             foreach (var n in NPCAgent.All)
             {
+                if (n.skyPatrol) continue;
                 counts.TryGetValue(n.type, out int c);
                 counts[n.type] = c + 1;
             }
@@ -113,6 +149,68 @@ namespace BirdChaos
             var npc = Factory.CreateNPC(type, pos, Random.Range(0, 10000));
             npc.transform.SetParent(transform, true);
             return npc;
+        }
+
+        // ------------------------------------------------------------------ Небо
+        /// <summary>
+        /// Страховка поверх выносливости (главный ограничитель высоты — BirdController, «Высота»):
+        /// если птица всё же держится выше skyHeight дольше skyGraceSeconds, вылетает дрон-перехватчик.
+        /// Спустилась ниже skyHeight — он не может её поймать, а через секунду улетает.
+        /// </summary>
+        void UpdateSky(float dt)
+        {
+            var bird = BirdController.Instance;
+            if (bird == null) return;
+            if (bird.ControlsLocked)
+            {
+                // Поймали — после возврата в кормушку заметность начинается с нуля
+                _exposure = 0f; _skyWarned = false; _skyAlarm = false;
+                return;
+            }
+            float y = bird.transform.position.y;
+            bool safe = EvacuationManager.Instance != null && EvacuationManager.Instance.InSafeZone(bird.transform.position);
+
+            // Считаем только настоящее «небо» выше skyHeight; полёт ниже и невысокие крыши не в счёт.
+            // Заметность ограничена сверху, поэтому, спустившись, птица быстро «остывает»
+            // (раньше она копилась без предела, и после долгого полёта дрон вылетал сразу при новом подъёме).
+            if (!safe && y > skyHeight) _exposure = Mathf.Min(skyGraceSeconds, _exposure + dt);
+            else _exposure = Mathf.Max(0f, _exposure - skyDecayRate * dt);
+
+            if (!_skyWarned && _exposure > skyGraceSeconds * 0.5f)
+            {
+                _skyWarned = true;
+                HUD.Toast("Слишком высоко: тебя видит весь город. Снижайся к улицам!");
+            }
+            if (_exposure <= 0f) { _skyWarned = false; _skyAlarm = false; }
+
+            if (_exposure < skyGraceSeconds || y <= skyHeight) return;
+
+            if (!_skyAlarm)
+            {
+                _skyAlarm = true;
+                HUD.Big("Заметили в небе!\nВылетел дрон-перехватчик. Ныряй к улицам!", PC.Red);
+            }
+
+            // Один перехватчик; с 3-го раунда — два
+            int want = RunData.Round >= 3 ? 2 : 1;
+            int have = 0;
+            foreach (var n in NPCAgent.All) if (n.skyPatrol) have++;
+            if (have < want && Time.time >= _nextSkySpawn)
+            {
+                _nextSkySpawn = Time.time + 4f;
+                SpawnSkyDrone(bird.transform.position);
+            }
+        }
+
+        void SpawnSkyDrone(Vector3 birdPos)
+        {
+            float a = Random.Range(0f, Mathf.PI * 2f);
+            Vector3 pos = birdPos + new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)) * 26f;
+            pos.y = Mathf.Clamp(birdPos.y + 4f, skyHeight, CityGenerator.DroneClearance);
+            var npc = Factory.CreateNPC(NPCType.Drone, pos, Random.Range(0, 10000));
+            npc.skyPatrol = true;
+            npc.speed = interceptorSpeed;
+            npc.transform.SetParent(transform, true);
         }
 
         // ------------------------------------------------------------------ Навигация
@@ -142,6 +240,7 @@ namespace BirdChaos
         public int RandomNeighbor(int i, int avoid)
         {
             var n = Neighbors(i);
+            if (n.Count == 0) return i;
             if (n.Count > 1) n.Remove(avoid);
             return n[Random.Range(0, n.Count)];
         }

@@ -39,18 +39,13 @@ namespace BirdChaos
 
             var visual = Child(root.transform, "Visual", Vector3.zero);
             var tilt = Child(visual.transform, "Tilt", new Vector3(0, 0.6f, 0));
-            Model(tilt.transform, "Body", new Vector3(0, -0.6f, 0), ModelKind.SeagullBody, Vector3.one, PC.White);
-            var wingR = Model(tilt.transform, "Wing_R", new Vector3(0.2f, 0.14f, 0.04f), ModelKind.SeagullWingRight, Vector3.one, PC.Gray);
-            var wingL = Model(tilt.transform, "Wing_L", new Vector3(-0.2f, 0.14f, 0.04f), ModelKind.SeagullWingLeft, Vector3.one, PC.Gray);
-            var legs = Child(tilt.transform, "Legs", new Vector3(0, -0.15f, 0));
-            Model(legs.transform, "LegsMesh", new Vector3(0, -0.45f, 0), ModelKind.SeagullLegs, Vector3.one, PC.Yellow);
-            var socket = Child(tilt.transform, "CarrySocket", new Vector3(0, 0.3f, 0.78f));
+            var rig = SeagullRig.Create(tilt.transform, new Vector3(0, -0.6f, 0));
+            // Добыча висит в клюве и двигается вместе с головой
+            var socket = Child(rig.beakTip, "CarrySocket", new Vector3(0, -0.06f, 0.02f));
 
             var bv = visual.AddComponent<BirdVisual>();
             bv.tilt = tilt.transform;
-            bv.wingRight = wingR.transform;
-            bv.wingLeft = wingL.transform;
-            bv.legs = legs.transform;
+            bv.rig = rig;
 
             var bc = root.AddComponent<BirdController>();
             bc.carrySocket = socket.transform;
@@ -87,35 +82,17 @@ namespace BirdChaos
                 return agent;
             }
 
-            PC shirt, pants, shoes = PC.DarkGray;
-            int variant = 0, tool = 0;
             switch (type)
             {
-                case NPCType.Janitor: shirt = PC.Teal; pants = PC.DarkBlue; variant = 1; tool = 1; agent.speed = 3.3f; agent.detectRange = 15f; agent.maxBirdHeight = 6f; break;
-                case NPCType.Babushka: shirt = PC.Purple; pants = PC.Lavender; variant = 2; tool = 3; agent.speed = 2.3f; agent.detectRange = 18f; agent.maxBirdHeight = 9f; shoes = PC.Pink; break;
-                case NPCType.Guard: shirt = PC.Blue; pants = PC.DarkBlue; variant = 3; tool = 2; agent.speed = 4.3f; agent.detectRange = 24f; agent.maxBirdHeight = 8f; shoes = PC.Black; break;
-                default:
-                {
-                    PC[] shirts = { PC.Red, PC.Blue, PC.Green, PC.Yellow, PC.Pink, PC.Orange, PC.Mint, PC.LightBlue, PC.White };
-                    PC[] pantsArr = { PC.DarkBlue, PC.DarkGray, PC.Beige, PC.Brown, PC.Black };
-                    shirt = shirts[rnd.Next(shirts.Length)];
-                    pants = pantsArr[rnd.Next(pantsArr.Length)];
-                    agent.speed = 1.4f + (float)rnd.NextDouble() * 0.4f;
-                    break;
-                }
+                case NPCType.Janitor: agent.speed = 3.3f; agent.detectRange = 15f; agent.maxBirdHeight = 6f; break;
+                case NPCType.Babushka: agent.speed = 2.3f; agent.detectRange = 18f; agent.maxBirdHeight = 9f; break;
+                case NPCType.Guard: agent.speed = 4.3f; agent.detectRange = 24f; agent.maxBirdHeight = 8f; break;
+                default: agent.speed = 1.4f + (float)rnd.NextDouble() * 0.4f; break;
             }
 
             var bodyRoot = Child(root.transform, "BodyPivot", Vector3.zero);
-            Model(bodyRoot.transform, "Body", Vector3.zero, ModelKind.HumanBody, Vector3.one, shirt, pants, variant, seed);
-            var legL = Model(bodyRoot.transform, "Leg_L", new Vector3(-0.11f, 0.88f, 0), ModelKind.HumanLeg, Vector3.one, pants, shoes);
-            var legR = Model(bodyRoot.transform, "Leg_R", new Vector3(0.11f, 0.88f, 0), ModelKind.HumanLeg, Vector3.one, pants, shoes);
-            var armL = Model(bodyRoot.transform, "Arm_L", new Vector3(-0.32f, 1.38f, 0), ModelKind.HumanArm, Vector3.one, shirt, PC.Gray, 0);
-            var armR = Model(bodyRoot.transform, "Arm_R", new Vector3(0.32f, 1.38f, 0), ModelKind.HumanArm, Vector3.one, shirt, PC.Gray, tool);
             agent.body = bodyRoot.transform;
-            agent.legLeft = legL.transform;
-            agent.legRight = legR.transform;
-            agent.armLeft = armL.transform;
-            agent.armRight = armR.transform;
+            agent.rig = PersonRig.Create(bodyRoot.transform, type, seed);
 
             var cap = root.AddComponent<CapsuleCollider>();
             cap.center = new Vector3(0, 0.95f, 0);
@@ -125,9 +102,24 @@ namespace BirdChaos
         }
 
         // ================================================================== ГОРОД
-        public static GameObject Building(Transform parent, Vector3 pos, Vector3 size, PC wall, PC roof, int seed)
+        /// <summary>Украшение без столкновений: не мешает ни птице, ни прохожим.</summary>
+        public static GameObject Decor(Transform parent, string name, Vector3 pos, float yaw, ModelKind kind, Vector3 size, PC c1 = PC.White, int variant = 0, int seed = 0)
         {
-            var go = Model(parent, "Building", pos, ModelKind.Building, size, wall, roof, 0, seed);
+            var go = Model(parent, name, pos, kind, size, c1, PC.Gray, variant, seed);
+            go.transform.rotation = Quaternion.Euler(0, yaw, 0);
+            return go;
+        }
+
+        /// <summary>streets — битовая маска сторон, выходящих на улицу (1: -Z, 2: -X, 4: +Z, 8: +X), там появятся витрины и двери.</summary>
+        public static GameObject Building(Transform parent, Vector3 pos, Vector3 size, PC wall, PC roof, int seed, int streets = 0)
+        {
+            var go = Model(parent, "Building", pos, ModelKind.Building, size, wall, roof, streets, seed);
+            if (ArtBuildings.HipRoof(size, seed, streets))
+            {
+                var mc = go.AddComponent<MeshCollider>();
+                mc.sharedMesh = ArtBuildings.HipCollider(size);
+                mc.convex = true;
+            }
             var col = go.AddComponent<BoxCollider>();
             col.center = new Vector3(0, size.y * 0.5f + 0.15f, 0);
             col.size = new Vector3(size.x + 0.2f, size.y + 0.3f, size.z + 0.2f);
@@ -159,7 +151,10 @@ namespace BirdChaos
 
         public static GameObject Car(Transform parent, Vector3 pos, float yaw, PC color)
         {
-            var go = Model(parent, "Car", pos, ModelKind.Car, Vector3.one, color);
+            // тип кузова зависит от места, чтобы раскладка города не менялась
+            int body = Mathf.Abs(Mathf.RoundToInt(pos.x * 3f + pos.z * 7f)) % 7;
+            int variant = body < 3 ? 0 : body < 5 ? 1 : body == 5 ? 2 : 3;
+            var go = Model(parent, "Car", pos, ModelKind.Car, Vector3.one, color, PC.Gray, variant);
             go.transform.rotation = Quaternion.Euler(0, yaw, 0);
             var col = go.AddComponent<BoxCollider>();
             col.center = new Vector3(0, 0.85f, 0);

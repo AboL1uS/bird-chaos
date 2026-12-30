@@ -3,6 +3,8 @@ using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.SceneManagement;
 
 namespace BirdChaos.EditorTools
@@ -18,7 +20,6 @@ namespace BirdChaos.EditorTools
         const string Root = "Assets/BirdChaos";
         const string ScenePath = Root + "/Scenes/BirdChaos_Prototype.unity";
         const string ResourcesDir = Root + "/Resources";
-        const string TexturePath = ResourcesDir + "/BirdChaosPalette.png";
         const string MaterialPath = ResourcesDir + "/" + Palette.ResourceName + ".mat";
         const string AskedKey = "BirdChaos_AskedToBuild";
 
@@ -41,11 +42,12 @@ namespace BirdChaos.EditorTools
         [MenuItem("Bird Chaos/1. Собрать сцену прототипа", priority = 1)]
         public static void BuildScene()
         {
-            if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+            bool batch = Application.isBatchMode;
+            if (!batch && !EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
 
             EnsureFolder(Root, "Scenes");
             EnsureFolder(Root, "Resources");
-            EnsurePaletteMaterial();
+            EnsureArtAssets();
 
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             var result = CityGenerator.Build();
@@ -59,7 +61,7 @@ namespace BirdChaos.EditorTools
                 SceneView.lastActiveSceneView.LookAt(result.bird.transform.position, Quaternion.Euler(35, 45, 0), 30f);
             }
             Debug.Log("[BirdChaos] Сцена собрана и сохранена: " + ScenePath + ". Нажми Play!");
-            EditorUtility.DisplayDialog("Bird Chaos", "Готово! Сцена сохранена:\n" + ScenePath + "\n\nНажми ▶ Play, чтобы играть.", "Ок");
+            if (!batch) EditorUtility.DisplayDialog("Bird Chaos", "Готово! Сцена сохранена:\n" + ScenePath + "\n\nНажми ▶ Play, чтобы играть.", "Ок");
         }
 
         [MenuItem("Bird Chaos/2. Открыть сцену прототипа", priority = 2)]
@@ -98,46 +100,67 @@ namespace BirdChaos.EditorTools
             if (!AssetDatabase.IsValidFolder(parent + "/" + name)) AssetDatabase.CreateFolder(parent, name);
         }
 
-        /// <summary>Сохраняет текстуру-палитру и материал (URP/Lit) в Resources — они попадут в билд.</summary>
-        static void EnsurePaletteMaterial()
+        /// <summary>Материалы мира и неба, профиль цветокоррекции: лежат в Resources, поэтому попадают в билд.</summary>
+        public static void EnsureArtAssets()
         {
-            var tex = new Texture2D(Palette.TexWidth, Palette.TexHeight, TextureFormat.RGBA32, false);
-            tex.SetPixels32(Palette.BuildPixels());
-            tex.Apply();
-            File.WriteAllBytes(TexturePath, tex.EncodeToPNG());
-            Object.DestroyImmediate(tex);
-            AssetDatabase.ImportAsset(TexturePath, ImportAssetOptions.ForceUpdate);
-
-            var importer = (TextureImporter)AssetImporter.GetAtPath(TexturePath);
-            if (importer != null)
+            EnsureFolder(Root, "Resources");
+            EnsureMaterial(MaterialPath, Palette.ShaderName).enableInstancing = true;
+            EnsureMaterial(ResourcesDir + "/" + Atmosphere.SkyResource + ".mat", "BirdChaos/Sky");
+            string postPath = ResourcesDir + "/" + Atmosphere.PostResource + ".asset";
+            var profile = AssetDatabase.LoadAssetAtPath<VolumeProfile>(postPath);
+            if (profile == null)
             {
-                importer.textureType = TextureImporterType.Default;
-                importer.filterMode = FilterMode.Point;
-                importer.mipmapEnabled = false;
-                importer.wrapMode = TextureWrapMode.Clamp;
-                importer.textureCompression = TextureImporterCompression.Uncompressed;
-                importer.npotScale = TextureImporterNPOTScale.None;
-                importer.sRGBTexture = true;
-                importer.SaveAndReimport();
+                profile = ScriptableObject.CreateInstance<VolumeProfile>();
+                AssetDatabase.CreateAsset(profile, postPath);
             }
-            var savedTex = AssetDatabase.LoadAssetAtPath<Texture2D>(TexturePath);
-
-            var mat = AssetDatabase.LoadAssetAtPath<Material>(MaterialPath);
-            var shader = Palette.FindLitShader();
-            if (mat == null)
-            {
-                mat = Palette.CreateMaterial(shader, savedTex);
-                AssetDatabase.CreateAsset(mat, MaterialPath);
-            }
-            else
-            {
-                if (shader != null && mat.shader != shader) mat.shader = shader;
-                if (mat.HasProperty("_BaseMap")) mat.SetTexture("_BaseMap", savedTex);
-                if (mat.HasProperty("_MainTex")) mat.SetTexture("_MainTex", savedTex);
-                EditorUtility.SetDirty(mat);
-            }
+            Atmosphere.FillProfile(profile);
+            foreach (var c in profile.components)
+                if (!AssetDatabase.Contains(c)) AssetDatabase.AddObjectToAsset(c, profile);
+            EditorUtility.SetDirty(profile);
+            TunePipeline();
+            // Панель интерфейса: один масштаб для любого разрешения
+            string uiPath = ResourcesDir + "/" + HUD.PanelResource + ".asset";
+            var ui = AssetDatabase.LoadAssetAtPath<UnityEngine.UIElements.PanelSettings>(uiPath);
+            if (ui == null) { ui = ScriptableObject.CreateInstance<UnityEngine.UIElements.PanelSettings>(); AssetDatabase.CreateAsset(ui, uiPath); }
+            ui.themeStyleSheet = AssetDatabase.LoadAssetAtPath<UnityEngine.UIElements.ThemeStyleSheet>(ResourcesDir + "/BirdChaosTheme.tss");
+            ui.scaleMode = UnityEngine.UIElements.PanelScaleMode.ScaleWithScreenSize;
+            ui.referenceResolution = new Vector2Int(1920, 1080);
+            ui.screenMatchMode = UnityEngine.UIElements.PanelScreenMatchMode.Expand;
+            EditorUtility.SetDirty(ui);
             AssetDatabase.SaveAssets();
             Palette.ResetCache();
+        }
+
+        static Material EnsureMaterial(string path, string shaderName)
+        {
+            var shader = Shader.Find(shaderName);
+            var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (mat == null)
+            {
+                mat = new Material(shader);
+                AssetDatabase.CreateAsset(mat, path);
+            }
+            else if (mat.shader != shader) mat.shader = shader;
+            EditorUtility.SetDirty(mat);
+            return mat;
+        }
+
+        /// <summary>Качество URP: дальние мягкие тени и сглаживание. Меняет только активный профиль рендера проекта.</summary>
+        static void TunePipeline()
+        {
+            var rp = QualitySettings.renderPipeline as UniversalRenderPipelineAsset ?? GraphicsSettings.defaultRenderPipeline as UniversalRenderPipelineAsset;
+            if (rp == null) { Debug.LogWarning("[BirdChaos] URP не найден: графика рассчитана на шаблон Universal 3D."); return; }
+            rp.msaaSampleCount = 4;
+            rp.shadowDistance = 120f;
+            var so = new SerializedObject(rp);
+            var res = so.FindProperty("m_MainLightShadowmapResolution");
+            if (res != null) res.intValue = 4096;
+            var db = so.FindProperty("m_ShadowDepthBias"); if (db != null) db.floatValue = 1f;
+            var nb = so.FindProperty("m_ShadowNormalBias"); if (nb != null) nb.floatValue = 1f;
+            var split = so.FindProperty("m_Cascade4Split");
+            if (split != null) split.vector3Value = new Vector3(0.09f, 0.24f, 0.52f);
+            so.ApplyModifiedPropertiesWithoutUndo();
+            EditorUtility.SetDirty(rp);
         }
 
         static void AddToBuildSettings(string path)
